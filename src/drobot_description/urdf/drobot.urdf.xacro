@@ -230,7 +230,8 @@
        is inverted in world frame, so we flip to (0,1,0) so both sides
        produce forward motion with positive velocity. -->
   <joint name="lf_wheel_con" type="continuous">
-    <origin xyz="-0.11656 0.128 0.346" rpy="0 0 0"/>
+    <!-- z 0.346 -> 0.344: 바퀴 바닥을 지면(0)에 맞춘다. 아래 rf_wheel_con 주석 -->
+    <origin xyz="-0.11656 0.128 0.344" rpy="0 0 0"/>
     <parent link="left_side_frame"/>
     <child link="left_front_wheel"/>
     <axis xyz="0 1 0"/>
@@ -257,7 +258,8 @@
   </link>
 
   <joint name="lr_wheel_con" type="continuous">
-    <origin xyz="0.11733 0.128 0.34676" rpy="0 0 0"/>
+    <!-- z 0.34676 -> 0.34476: 바퀴 바닥을 지면(0)에 맞춘다. 아래 rf_wheel_con 주석 -->
+    <origin xyz="0.11733 0.128 0.34476" rpy="0 0 0"/>
     <parent link="left_side_frame"/>
     <child link="left_rear_wheel"/>
     <axis xyz="0 1 0"/>
@@ -370,7 +372,13 @@
        Right arm rpy~(0,0,pi) does NOT flip Y in the same way,
        so original axis direction produces correct forward motion. -->
   <joint name="rf_wheel_con" type="continuous">
-    <origin xyz="-0.11656 0 0.039" rpy="-1.5708 0 0"/>
+    <!-- 좌우 바퀴 높이 맞춤 (2026-11-26, REQUIREMENTS_TRACE F-6).
+         CAD 에서 나온 원래 값으로는 바퀴 바닥이 왼쪽 -2.0 mm, 오른쪽 +5.1 mm 라 평지에서
+         몸체가 오른쪽으로 약 1.2° 기울었다 (floor_bias_probe 실측 roll +1.20°). TF 는 이걸
+         모르므로 카메라가 옆 2 m 바닥을 4~5 cm 높게 재 가짜 턱을 만들었고, narrow 에서
+         틈으로 가던 경로가 비행으로 바뀌었다. 네 바퀴 바닥을 0 으로 맞췄다 — 왼쪽 2.0 mm
+         올림(z), 오른쪽 5.1 mm 내림(이 프레임의 -y 가 세계 -z). -->
+    <origin xyz="-0.11656 -0.0051 0.039" rpy="-1.5708 0 0"/>
     <parent link="right_side_frame"/>
     <child link="right_front_wheel"/>
     <axis xyz="0 -1 0"/>
@@ -397,7 +405,8 @@
   </link>
 
   <joint name="rr_wheel_con" type="continuous">
-    <origin xyz="0.11656 0 0.039" rpy="-1.5708 0 0"/>
+    <!-- y 0 -> -0.0051: 바퀴 바닥을 지면(0)에 맞춘다. 위 rf_wheel_con 주석 -->
+    <origin xyz="0.11656 -0.0051 0.039" rpy="-1.5708 0 0"/>
     <parent link="right_side_frame"/>
     <child link="right_rear_wheel"/>
     <axis xyz="0 -1 0"/>
