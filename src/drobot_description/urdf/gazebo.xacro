@@ -41,22 +41,22 @@
 
   <!-- ========== ARM JOINT POSITION CONTROLLERS ========== -->
   <!-- Servo spec: 25kg·cm (2.45 N·m), 0.13s/60° @ 6.8V -->
-  <!-- PID 는 참고 저장소 원본값(p 20, i 1, d 2, i_max 5)으로 되돌렸다. 2026-10-05
-       한때 p 80 / i 10 / i_max 14 로 올려 봤다. 암이 목표 전에 멈추는 것
-       (목표 1.5708 → 실제 1.27~1.42 rad)을 중력·마찰에 대한 정상상태 오차로
-       보고 토크 여유를 쓰게 하려던 것이었다. 그러나 그 값으로 처음 재실행한
-       순간 시뮬 거동이 불안정해졌고, 애초에 효과 검증도 못 한 변경이라
-       되돌린다. 변신 각도 정밀도는 실제 비행 연동 때 다시 다룬다. -->
+  <!-- PID (2026-11-26): p 20 / i 1 / i_max 5 -> p 100 / i 20 / i_max 14 (토크 상한 cmd_max 14 그대로).
+       예전 값은 관절 마찰 5 N·m 를 이기지 못해 로버 복귀가 0.3~0.55 rad 에서 멈췄다.
+       2026-10-05 에 p 80 으로 올렸다가 불안정해 되돌린 기록이 있다 — 그때는 마찰 5 를 그대로
+       두었다. 이번에는 drobot.urdf.xacro 의 관절 마찰(0.1)·감쇠(0.5)와 바퀴 원통 충돌을 함께
+       바꿨고, 격리 Gazebo 에서 변신 5/5 회 0.00 rad, 전진·제자리회전·곡선 주행 중 팔 0.00 rad,
+       roll 0.0° 를 확인했다. 실물 서보(2.45 N·m)보다 센 설정이다 — 시뮬 전용. -->
   <gazebo>
     <plugin filename="gz-sim-joint-position-controller-system"
             name="gz::sim::systems::JointPositionController">
       <joint_name>lf_arm_rev</joint_name>
       <topic>/model/drobot/joint/lf_arm_rev/cmd_pos</topic>
-      <p_gain>20.0</p_gain>
-      <i_gain>1.0</i_gain>
+      <p_gain>100.0</p_gain>
+      <i_gain>20.0</i_gain>
       <d_gain>2.0</d_gain>
-      <i_max>5.0</i_max>
-      <i_min>-5.0</i_min>
+      <i_max>14.0</i_max>
+      <i_min>-14.0</i_min>
       <cmd_max>14.0</cmd_max>
       <cmd_min>-14.0</cmd_min>
     </plugin>
@@ -67,11 +67,11 @@
             name="gz::sim::systems::JointPositionController">
       <joint_name>lr_arm_rev</joint_name>
       <topic>/model/drobot/joint/lr_arm_rev/cmd_pos</topic>
-      <p_gain>20.0</p_gain>
-      <i_gain>1.0</i_gain>
+      <p_gain>100.0</p_gain>
+      <i_gain>20.0</i_gain>
       <d_gain>2.0</d_gain>
-      <i_max>5.0</i_max>
-      <i_min>-5.0</i_min>
+      <i_max>14.0</i_max>
+      <i_min>-14.0</i_min>
       <cmd_max>14.0</cmd_max>
       <cmd_min>-14.0</cmd_min>
     </plugin>
@@ -82,11 +82,11 @@
             name="gz::sim::systems::JointPositionController">
       <joint_name>rf_arm_rev</joint_name>
       <topic>/model/drobot/joint/rf_arm_rev/cmd_pos</topic>
-      <p_gain>20.0</p_gain>
-      <i_gain>1.0</i_gain>
+      <p_gain>100.0</p_gain>
+      <i_gain>20.0</i_gain>
       <d_gain>2.0</d_gain>
-      <i_max>5.0</i_max>
-      <i_min>-5.0</i_min>
+      <i_max>14.0</i_max>
+      <i_min>-14.0</i_min>
       <cmd_max>14.0</cmd_max>
       <cmd_min>-14.0</cmd_min>
     </plugin>
@@ -97,11 +97,11 @@
             name="gz::sim::systems::JointPositionController">
       <joint_name>rr_arm_rev</joint_name>
       <topic>/model/drobot/joint/rr_arm_rev/cmd_pos</topic>
-      <p_gain>20.0</p_gain>
-      <i_gain>1.0</i_gain>
+      <p_gain>100.0</p_gain>
+      <i_gain>20.0</i_gain>
       <d_gain>2.0</d_gain>
-      <i_max>5.0</i_max>
-      <i_min>-5.0</i_min>
+      <i_max>14.0</i_max>
+      <i_min>-14.0</i_min>
       <cmd_max>14.0</cmd_max>
       <cmd_min>-14.0</cmd_min>
     </plugin>

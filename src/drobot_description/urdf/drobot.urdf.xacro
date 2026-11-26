@@ -177,7 +177,11 @@
     <child link="left_front_arm"/>
     <axis xyz="-1 0 0"/>
     <limit lower="0" upper="1.5708" effort="14.0" velocity="0.5"/>
-    <dynamics damping="4.0" friction="5.0"/>
+    <!-- 팔 관절 마찰·감쇠 (2026-11-26): 원래 damping 4/3, friction 5/3 N·m. 마찰 5 N·m 는 실물
+         서보 최대 토크(2.45 N·m)보다 커서 P 20 으로는 공중에서도 0.25 rad 앞에서 멈췄고,
+         땅 위 로버 복귀는 0.3~0.55 rad 에서 멈춰 몸체가 최대 10 cm 내려앉고 5° 기울었다
+         (카메라·LiDAR 가 바닥을 장애물로 찍었다). gazebo.xacro 의 PID 와 함께 바꿨다. -->
+    <dynamics damping="0.5" friction="0.1"/>
   </joint>
 
   <!-- ==================== LEFT SIDE FRAME ==================== -->
@@ -219,8 +223,11 @@
       <material name="wheel_color"/>
     </visual>
     <collision>
-      <origin xyz="0 0 0" rpy="0 0 0"/>
-      <geometry><mesh filename="package://drobot_description/meshes/left_front_wheel.STL"/></geometry>
+      <!-- 충돌은 원통 (2026-11-26). STL 메시 바퀴는 변신 뒤 팔을 내릴 때 바닥에 닿는 순간
+           걸려 팔이 0.55~0.6 rad 에서 멈추는 일이 잦았다 (격리 Gazebo 3 회 중 1 회). 원통으로
+           바꾸니 5/5 회 0.00 rad. 크기·중심은 메시 그대로 (반지름 = DiffDrive wheel_radius). -->
+      <origin xyz="0 0.012 0" rpy="1.5708 0 0"/>
+      <geometry><cylinder radius="0.112" length="0.052"/></geometry>
     </collision>
   </link>
 
@@ -252,8 +259,9 @@
       <material name="wheel_color"/>
     </visual>
     <collision>
-      <origin xyz="0 0 0" rpy="0 0 0"/>
-      <geometry><mesh filename="package://drobot_description/meshes/left_rear_wheel.STL"/></geometry>
+      <!-- 충돌은 원통 — left_front_wheel 주석 -->
+      <origin xyz="-0.0008 0.011 -0.0008" rpy="1.5708 0 0"/>
+      <geometry><cylinder radius="0.112" length="0.050"/></geometry>
     </collision>
   </link>
 
@@ -293,7 +301,7 @@
     <child link="left_rear_arm"/>
     <axis xyz="-1 0 0"/>
     <limit lower="0" upper="1.5708" effort="14.0" velocity="0.5"/>
-    <dynamics damping="3.0" friction="3.0"/>
+    <dynamics damping="0.5" friction="0.1"/>
   </joint>
 
   <!-- ==================== RIGHT FRONT ARM ==================== -->
@@ -321,7 +329,7 @@
     <child link="right_front_arm"/>
     <axis xyz="1 0 0"/>
     <limit lower="0" upper="1.5708" effort="14.0" velocity="0.5"/>
-    <dynamics damping="4.0" friction="5.0"/>
+    <dynamics damping="0.5" friction="0.1"/>
   </joint>
 
   <!-- ==================== RIGHT SIDE FRAME ==================== -->
@@ -363,8 +371,9 @@
       <material name="wheel_color"/>
     </visual>
     <collision>
-      <origin xyz="0 0 0" rpy="0 0 0"/>
-      <geometry><mesh filename="package://drobot_description/meshes/right_front_wheel.STL"/></geometry>
+      <!-- 충돌은 원통 — left_front_wheel 주석 -->
+      <origin xyz="0 0.012 0" rpy="1.5708 0 0"/>
+      <geometry><cylinder radius="0.112" length="0.052"/></geometry>
     </collision>
   </link>
 
@@ -399,8 +408,9 @@
       <material name="wheel_color"/>
     </visual>
     <collision>
-      <origin xyz="0 0 0" rpy="0 0 0"/>
-      <geometry><mesh filename="package://drobot_description/meshes/right_rear_wheel.STL"/></geometry>
+      <!-- 충돌은 원통 — left_front_wheel 주석 -->
+      <origin xyz="0 0.012 0" rpy="1.5708 0 0"/>
+      <geometry><cylinder radius="0.112" length="0.052"/></geometry>
     </collision>
   </link>
 
@@ -439,7 +449,7 @@
     <child link="right_rear_arm"/>
     <axis xyz="1 0 0"/>
     <limit lower="0" upper="1.5708" effort="14.0" velocity="0.5"/>
-    <dynamics damping="3.0" friction="3.0"/>
+    <dynamics damping="0.5" friction="0.1"/>
   </joint>
 
   <!-- ==================== ROS2 CONTROL ==================== -->
