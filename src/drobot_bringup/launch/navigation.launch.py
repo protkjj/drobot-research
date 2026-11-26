@@ -341,6 +341,23 @@ def launch_setup(context):
     )
 
     # ========== SLAM ==========
+    # slam:=false — map->odom 을 항등으로 고정한다 (시뮬 전용). 2026-11-26
+    #   시뮬의 /odom 은 OdometryPublisher 가 낸 Gazebo 실제 위치라 map = world 다.
+    #   SLAM 은 고칠 것이 없고, 비행(set_pose 순간이동) 뒤 다시 맞추다가 틀어질 위험만
+    #   있다 — narrow 에서 비슷한 두 방을 헷갈려 map->odom 이 (-5.8, 8.8, -81°) 가 됐다.
+    #   이 모드는 '완벽한 위치 추정' 가정이다. 실물에는 쓸 수 없다.
+    #   mode_manager 는 -p pause_slam_during_flight:=false 로 띄운다.
+    use_slam = context.launch_configurations.get('slam', 'true').lower() == 'true'
+    print('[INFO] slam=' + ('true' if use_slam else 'false — map->odom 항등 고정 (시뮬 전용)'))
+
+    map_odom_identity = Node(
+        package='tf2_ros',
+        executable='static_transform_publisher',
+        name='map_odom_identity',
+        output='screen',
+        arguments=['--frame-id', 'map', '--child-frame-id', 'odom'],
+        parameters=[{'use_sim_time': True}],
+    )
 
     slam_node = Node(
         package='slam_toolbox',
@@ -446,8 +463,7 @@ def launch_setup(context):
     delayed_navigation = TimerAction(
         period=startup_delay + 5.0,
         actions=[
-            slam_node,
-            slam_lifecycle,
+            *([slam_node, slam_lifecycle] if use_slam else [map_odom_identity]),
             controller_server,
             planner_server,
             behavior_server,
@@ -538,6 +554,17 @@ def generate_launch_description():
             description=(
                 'Gazebo 를 -v 4 로 띄워 디버그 로그를 sim.log 에 남긴다. '
                 '시뮬이 멈출 때 원인을 보려면 필요하다. 평소엔 로그가 길어져 꺼둔다.'
+            ),
+        ),
+        DeclareLaunchArgument(
+            'slam',
+            default_value='true',
+            choices=['true', 'false'],
+            description=(
+                'false: slam_toolbox 를 띄우지 않고 map->odom 을 항등으로 고정한다. '
+                '시뮬 전용 — /odom 이 Gazebo 실제 위치라 map = world 이기 때문이다. '
+                '비행(순간이동) 뒤 SLAM 이 틀어지는 것을 피한다. '
+                'mode_manager 는 pause_slam_during_flight:=false 로 띄울 것.'
             ),
         ),
         DeclareLaunchArgument(

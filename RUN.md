@@ -358,6 +358,26 @@ ros2 run drobot_mode_manager mode_manager --ros-args \
   -p use_sim_time:=true -p world:=base_map_h0.5_nogap 2>&1 | tee dumps/1120/mode_manager.log
 ```
 
+### SLAM 없이 돌리기 (`slam:=false`, 2026-11-26)
+
+비행이 들어가는 실험은 SLAM 을 끄고 돌린다. 터미널 1 에 `slam:=false`, 터미널 3 에
+`-p pause_slam_during_flight:=false` 를 붙인다.
+
+```bash
+ros2 launch drobot_bringup navigation.launch.py world:=base_map_h0.5_narrow planner:=proposed \
+  energy:=derived robot_model:=mesh use_prior_map:=true slam:=false
+ros2 run drobot_mode_manager mode_manager --ros-args \
+  --params-file ~/drobot-research/src/drobot_mode_manager/config/mode_switch_params.yaml \
+  -p use_sim_time:=true -p world:=base_map_h0.5_narrow -p pause_slam_during_flight:=false
+```
+
+- 왜: 시뮬의 `/odom` 은 OdometryPublisher 가 낸 **Gazebo 실제 위치**라 map = world 다. SLAM 은
+  고칠 것이 없고, 비행(set_pose 순간이동) 뒤 다시 맞추다 틀어질 위험만 있다. narrow 에서 비슷한
+  두 방을 헷갈려 map→odom 이 (−5.8, 8.8, −81°) 가 됐다 (EKF 는 실제 위치와 정확히 같았다).
+- `slam:=false` 는 slam_toolbox 대신 map→odom 항등 TF 를 띄운다.
+- **'완벽한 위치 추정' 가정이다.** 플래너의 선택(AC-4)을 보는 실험에는 영향이 없지만, 결과를 쓸 때
+  밝혀야 한다. 실물과 같은 구성(바퀴 odom + 주어진 지도에서 AMCL)은 아직 없다 (S-9).
+
 ### 터미널 4 — 목표를 보내기 **전에** (로봇이 출발점에 서 있을 때)
 
 ```bash
