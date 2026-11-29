@@ -179,6 +179,12 @@ void HybridAStarPlanner::configure(
   goal_tolerance_ = getD(node, p + "goal_tolerance", goal_tolerance_);
   log_alternative_ = getB(node, p + "log_alternative", log_alternative_);
   alternative_timeout_ = getD(node, p + "alternative_timeout", alternative_timeout_);
+  hold_during_flight_ = getB(node, p + "hold_during_flight", hold_during_flight_);
+  if (hold_during_flight_) {
+    flight_watcher_ = std::make_unique<drobot_nav2_plugins::FlightModeWatcher>(
+      node, getS(node, p + "mode_topic", std::string("/mode_state")),
+      getD(node, p + "mode_stale_timeout", 1.0));
+  }
 
   spec_params_.flight_clearance = getD(node, p + "flight_clearance", 0.8);
   // 비행 한 구간 최대 거리 — 인터페이스 규약 SSOT max_flight_distance.
@@ -781,6 +787,20 @@ nav_msgs::msg::Path HybridAStarPlanner::createPlan(
   nav_msgs::msg::Path empty;
   empty.header = header;
 
+  // 비행 구간에는 지난 경로를 그대로 (hold_during_flight_ 주석)
+  if (flight_watcher_ && flight_watcher_->holding() && !last_path_.poses.empty()) {
+    if (!holding_logged_) {
+      RCLCPP_INFO(
+        logger_, "비행 구간 (%s) — 새로 계획하지 않고 지난 경로(%zu 점)를 돌려준다",
+        flight_watcher_->state().c_str(), last_path_.poses.size());
+      holding_logged_ = true;
+    }
+    nav_msgs::msg::Path held = last_path_;
+    held.header.stamp = header.stamp;
+    return held;
+  }
+  holding_logged_ = false;
+
   // costmap 은 다른 스레드가 갱신하므로 탐색 동안 잠근다
   std::lock_guard<nav2_costmap_2d::Costmap2D::mutex_t> lock(*(costmap_->getMutex()));
 
@@ -907,7 +927,8 @@ nav_msgs::msg::Path HybridAStarPlanner::createPlan(
     }
   }
 
-  return toPathMsg(wps, header);
+  last_path_ = toPathMsg(wps, header);
+  return last_path_;
 }
 
 

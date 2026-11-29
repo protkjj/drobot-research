@@ -1,0 +1,8 @@
+<library path="drobot_nav2_plugins">
+  <class type="drobot_nav2_plugins::ModeAwareController" base_class_type="nav2_core::Controller">
+    <description>비행 중(/mode_state 가 GROUND 가 아닐 때)에는 0 속도를 내고, 지상에서는 inner_plugin 에 맡긴다</description>
+  </class>
+  <class type="drobot_nav2_plugins::ModeAwareProgressChecker" base_class_type="nav2_core::ProgressChecker">
+    <description>비행 중에는 진전이 있는 것으로 보고 기준을 초기화한다. 지상에서는 inner_plugin 에 맡긴다</description>
+  </class>
+</library>

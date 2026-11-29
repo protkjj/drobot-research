@@ -41,6 +41,7 @@
 
 #include "drobot_hybrid_planner/energy_model.hpp"
 #include "drobot_hybrid_planner/state_space.hpp"
+#include "drobot_nav2_plugins/flight_mode.hpp"
 
 namespace drobot_hybrid_planner
 {
@@ -206,6 +207,15 @@ private:
   bool log_alternative_ = true;
   double alternative_timeout_ = 2.0;
   bool have_alt_goal_ = false;
+
+  /// 비행 구간(/mode_state 가 TAKING_OFF·FLYING·LANDING)에는 새로 계획하지 않고 지난 경로를
+  /// 그대로 돌려준다. 2026-11-29 시뮬: 비행 중에 계획이 22 s 동안 나오지 않다가 컨트롤러가
+  /// 'Resulting plan has 0 poses' 로 실패해 BT 가 후진 복구를 돌렸다. 공중 위치를 출발점으로
+  /// 잡는 계획은 의미도 없다 — mode_manager 는 비행 중에 온 새 계획을 버린다.
+  bool hold_during_flight_ = true;
+  std::unique_ptr<drobot_nav2_plugins::FlightModeWatcher> flight_watcher_;
+  nav_msgs::msg::Path last_path_;
+  bool holding_logged_ = false;
   double alt_goal_x_ = 0.0;
   double alt_goal_y_ = 0.0;
 
