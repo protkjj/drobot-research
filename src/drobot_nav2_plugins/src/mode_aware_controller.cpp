@@ -10,6 +10,7 @@
 #include <string>
 
 #include <nav2_util/node_utils.hpp>
+#include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
 #include <pluginlib/class_list_macros.hpp>
 
 namespace drobot_nav2_plugins
@@ -26,6 +27,7 @@ void ModeAwareController::configure(
   }
   name_ = name;
   logger_ = node->get_logger();
+  tf_ = tf;
 
   nav2_util::declare_parameter_if_not_declared(
     node, name + ".inner_plugin",
@@ -53,7 +55,35 @@ void ModeAwareController::configure(
 void ModeAwareController::cleanup() {inner_->cleanup();}
 void ModeAwareController::activate() {inner_->activate();}
 void ModeAwareController::deactivate() {inner_->deactivate();}
-void ModeAwareController::setPlan(const nav_msgs::msg::Path & path) {inner_->setPlan(path);}
+void ModeAwareController::setPlan(const nav_msgs::msg::Path & path)
+{
+  last_plan_ = path;
+  inner_->setPlan(path);
+}
+
+void ModeAwareController::trimPlanToRobot(const geometry_msgs::msg::PoseStamped & pose)
+{
+  if (last_plan_.poses.size() < 2) {return;}
+  geometry_msgs::msg::PoseStamped p = pose;
+  if (!last_plan_.header.frame_id.empty() && pose.header.frame_id != last_plan_.header.frame_id) {
+    try {
+      p = tf_->transform(pose, last_plan_.header.frame_id, tf2::durationFromSec(0.1));
+    } catch (const tf2::TransformException & e) {
+      RCLCPP_WARN(logger_, "ModeAwareController: 경로 자르기 생략 — TF 실패 (%s)", e.what());
+      return;
+    }
+  }
+  const size_t k = closestGroundIndex(last_plan_, p.pose.position.x, p.pose.position.y);
+  if (k == 0 || k + 1 >= last_plan_.poses.size()) {return;}
+  nav_msgs::msg::Path trimmed = last_plan_;
+  trimmed.poses.erase(
+    trimmed.poses.begin(), trimmed.poses.begin() + static_cast<std::ptrdiff_t>(k));
+  RCLCPP_INFO(
+    logger_,
+    "ModeAwareController '%s': 착륙 — 비행 전 경로 앞 %zu 점을 잘라 착륙한 자리부터 따른다",
+    name_.c_str(), k);
+  inner_->setPlan(trimmed);
+}
 bool ModeAwareController::cancel() {return inner_->cancel();}
 void ModeAwareController::reset() {inner_->reset();}
 
@@ -92,6 +122,7 @@ geometry_msgs::msg::TwistStamped ModeAwareController::computeVelocityCommands(
     }
     was_holding_ = false;
     inner_->reset();   // 비행 전 상태(회전 중이던 것 등)를 들고 오지 않는다
+    trimPlanToRobot(pose);
   }
   return inner_->computeVelocityCommands(pose, velocity, goal_checker);
 }

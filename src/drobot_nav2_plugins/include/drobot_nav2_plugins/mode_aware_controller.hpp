@@ -13,6 +13,7 @@
 #include <nav2_core/controller.hpp>
 #include <pluginlib/class_loader.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <tf2_ros/buffer.hpp>
 
 #include "drobot_nav2_plugins/flight_mode.hpp"
 
@@ -59,6 +60,11 @@ private:
   nav2_core::Controller::Ptr inner_;
   std::unique_ptr<FlightModeWatcher> watcher_;
   bool was_holding_ = false;
+  std::shared_ptr<tf2_ros::Buffer> tf_;
+  nav_msgs::msg::Path last_plan_;   ///< 착륙 뒤 잘라서 다시 넘기려고 보관
+
+  /// 지상 복귀 때 경로를 로봇 위치에서 잘라 안쪽 컨트롤러에 다시 넘긴다 (closestGroundIndex).
+  void trimPlanToRobot(const geometry_msgs::msg::PoseStamped & pose);
 };
 
 }  // namespace drobot_nav2_plugins

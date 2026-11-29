@@ -17,10 +17,11 @@ find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
+find_package(tf2_geometry_msgs REQUIRED)
 
 set(dependencies
   rclcpp rclcpp_lifecycle pluginlib nav2_core nav2_util nav2_costmap_2d
-  nav2_controller geometry_msgs nav_msgs std_msgs tf2_ros)
+  nav2_controller geometry_msgs nav_msgs std_msgs tf2_ros tf2_geometry_msgs)
 
 add_library(drobot_nav2_plugins SHARED
   src/flight_mode.cpp

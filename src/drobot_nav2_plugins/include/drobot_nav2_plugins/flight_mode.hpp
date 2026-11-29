@@ -13,6 +13,7 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
+#include <nav_msgs/msg/path.hpp>
 #include <std_msgs/msg/string.hpp>
 
 namespace drobot_nav2_plugins
@@ -21,6 +22,13 @@ namespace drobot_nav2_plugins
 /// mode_manager 의 상태(/mode_state)가 '지상 컨트롤러를 멈춰 둘' 상태인가.
 /// STOPPING·TAKING_OFF·FLYING·LANDING 이면 true. GROUND·빈 문자열·모르는 값은 false.
 bool isHoldState(const std::string & state);
+
+/// 경로에서 (x, y) 에 가장 가까운 지상 점(z == 0)의 인덱스. 지상 점이 없으면 0.
+///
+/// 착륙해 지상으로 돌아올 때 쓴다. 비행 중에는 플래너가 '비행 전 경로' 를 그대로 주므로,
+/// 착륙 뒤 컨트롤러는 그 경로의 시작(벽 건너편 이륙 전 자리)을 보고 제자리에서 돌았다
+/// (2026-11-29 hard_corridor, 반시계 약 305°). 착륙한 자리부터 따라가게 앞을 잘라낸다.
+size_t closestGroundIndex(const nav_msgs::msg::Path & path, double x, double y);
 
 /// /mode_state 를 구독해 지금 비행 구간인지 알려 준다.
 ///

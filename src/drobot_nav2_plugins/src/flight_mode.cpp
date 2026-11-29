@@ -6,6 +6,8 @@
 
 #include "drobot_nav2_plugins/flight_mode.hpp"
 
+#include <cmath>
+#include <limits>
 #include <string>
 
 namespace drobot_nav2_plugins
@@ -17,6 +19,22 @@ bool isHoldState(const std::string & state)
   // 여기서 0 속도를 내야 로봇이 선다 (예전에는 달리면서 변신을 시작했다).
   return state == "STOPPING" || state == "TAKING_OFF" || state == "FLYING" ||
          state == "LANDING";
+}
+
+size_t closestGroundIndex(const nav_msgs::msg::Path & path, double x, double y)
+{
+  size_t best = 0;
+  double best_d = std::numeric_limits<double>::infinity();
+  for (size_t k = 0; k < path.poses.size(); ++k) {
+    const auto & p = path.poses[k].pose.position;
+    if (p.z > 1e-6) {continue;}   // 공중 점은 건너뛴다
+    const double d = std::hypot(p.x - x, p.y - y);
+    if (d < best_d) {
+      best_d = d;
+      best = k;
+    }
+  }
+  return best;
 }
 
 FlightModeWatcher::FlightModeWatcher(
