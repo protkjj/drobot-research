@@ -30,6 +30,7 @@ logging:
         - num_switches        # int
         - success             # bool
         - flight_energy_wh    # float64
+        - flight_energy_sim_wh  # float64 — 시뮬 가상 로터로 잰 비행 에너지 (flight_energy_wh 는 플래너 예상값)
         - ground_energy_wh    # float64
         - planner_time_s      # float64
 

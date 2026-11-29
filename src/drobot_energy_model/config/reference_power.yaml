@@ -24,6 +24,20 @@ energy_logger:
     battery_capacity_wh: 111.0
     battery_initial_percentage: 1.0
     pack_voltage_nominal: 22.2        # V — reference 모드에서 쓸 팩 전압
+    # air 채널을 어디서 얻나 (documents/FLIGHT_SIM_PLAN.md F-4)
+    #   reference  아래 air_active 고정값 — 기본
+    #   rotor_sim  시뮬 가상 로터(rotors.xacro)의 회전 속도로 계산 — /joint_states 에서
+    #              P = momentConstant · motorConstant · ω³ / η. /energy/air_power 로도 낸다.
+    #              물리 비행(mode_manager backend:=gz_multicopter)과 같이 쓴다.
+    #              켜기: ros2 run drobot_energy_model energy_logger --ros-args
+    #                    --params-file ... -p air_source:=rotor_sim
+    # 2.74 kg 호버: 축 약 380 W, 전기 약 480 W (η 0.8) — air_active 50 W 의 약 10배.
+    air_source: "reference"
+    rotor_drive_efficiency: 0.8       # 모터 + ESC 효율 (가정). 축 전력 -> 전기 전력
+    # 아래 셋은 rotors.xacro 와 같아야 한다
+    rotor_motor_constant: 8.54858e-06
+    rotor_moment_constant: 0.016
+    rotor_slowdown: 10.0
 
     # 채널별 전력 (W). idle = 그 계통이 쉬는 중, active = 쓰는 중.
     reference_power:

@@ -59,6 +59,7 @@ FIELDS = [
     "num_switches",
     "success",
     "flight_energy_wh",
+    "flight_energy_sim_wh",
     "ground_energy_wh",
     "planner_time_s",
 ]
@@ -127,6 +128,12 @@ def summarize(run: dict, planner: str, trial_id: int,
         # 완료 != 성공. record_run 이 GoalStatus 로 판정한 값만 믿는다.
         "success": run.get("result") == "succeeded",
         "flight_energy_wh": _wh(energy.flight_wh) if energy else UNKNOWN,
+        # 시뮬 가상 로터로 잰 값 (energy_logger air_source: rotor_sim). 없으면 빈칸.
+        # 위 flight_energy_wh 는 에너지 모델을 실행 궤적에 적용한 값이고, 이쪽은 물리 비행
+        # (backend:=gz_multicopter)에서 로터 회전 속도로 잰 값이다. 계획값은 JSON 의
+        # plan_flight_energy_wh 에 있다.
+        "flight_energy_sim_wh": (round(float(run["flight_energy_sim_wh"]), 3)
+                                 if run.get("flight_energy_sim_wh") is not None else UNKNOWN),
         "ground_energy_wh": _wh(energy.ground_wh) if energy else UNKNOWN,
         "planner_time_s": (round(float(run["planner_time_s"]), 3)
                            if run.get("planner_time_s") is not None else UNKNOWN),

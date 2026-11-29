@@ -36,9 +36,14 @@ mode_manager:
     arrival_radius: 0.35  # meters
 
     # 이착륙 실행 백엔드
-    #   sim — PX4 없이 시뮬에서 전환 (현재. 시뮬에 멀티콥터 물리가 없다)
-    #   px4 — Phase 2 실물 오프보드
+    #   sim — 운동학 재생 (set_pose 로 자세를 박는다. 추력 없음) — 기본
+    #   gz_multicopter — 가상 로터로 실제로 난다 (물리 비행, documents/FLIGHT_SIM_PLAN.md F-2).
+    #                    rotors.xacro 와 브리지 /drobot/cmd_vel·enable 을 쓴다.
+    #                    켜기: ros2 run drobot_mode_manager mode_manager --ros-args
+    #                          --params-file ... -p backend:=gz_multicopter
+    #   px4 — Phase 2 실물 오프보드 (미구현)
     backend: "sim"
+    flight_control_rate: 50.0         # Hz — 위치 루프 (gz 속도 제어기는 물리 스텝마다 돈다)
 
     # ===== 좌표 프레임 =====
     # 저장소 전체가 base_footprint 를 쓴다. 인터페이스 규약 ① 을 base_footprint 로
@@ -101,6 +106,11 @@ mode_manager:
     # Nav2 가 로봇이 안 움직였다고 믿어 목표를 포기한다 (실측 확인).
     reset_localization_after_flight: true
     ekf_set_pose_service: "/set_pose"
+    # 재설정 자세는 그때의 /odom 측정 — 착륙 뒤 변신하며 몸체가 돌거나 밀린 만큼을
+    # 계획값으로 덮어쓰면, 다시 켜진 카메라가 벽을 돌아간 채 찍는다 (2026-11-29 hard_corridor,
+    # 6° 차이로 마지막 방에 비스듬한 벽). 측정이 계획 착륙점에서 이보다 멀면 계획값
+    # (실기체 바퀴 odom 은 비행을 모른다).
+    reset_from_odom_max_dist: 0.5   # m
 
     # 비행 중 SLAM 정지 (인터페이스 규약 ①: "비행 중 정지, 착륙 후 재보정")
     # 순간이동으로 스캔이 2.3 m 점프하면 slam_toolbox 가 매칭을 포기하고

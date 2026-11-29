@@ -55,7 +55,8 @@ from nav2_msgs.msg import SpeedLimit
 from nav_msgs.msg import Odometry, Path as NavPath
 from rcl_interfaces.msg import ParameterType
 from sensor_msgs.msg import BatteryState
-from std_msgs.msg import String
+from geometry_msgs.msg import Twist
+from std_msgs.msg import Bool, Float32, String
 from std_srvs.srv import Trigger
 
 import tf2_ros
@@ -63,7 +64,9 @@ import tf2_ros
 from drobot_msgs.msg import ModeSwitchPlan
 
 from drobot_mode_manager.backends import cli_sender, make_backend
-from drobot_mode_manager.flight_profile import FlightSegment, Pose, air_route_from_path
+from drobot_mode_manager.flight_controller import Command, State
+from drobot_mode_manager.flight_profile import (
+    FlightSegment, Pose, air_route_from_path, landing_reset_pose)
 from drobot_mode_manager.flight_sequence import TakeoffAttempts, run_segment
 from drobot_mode_manager.switch_tracker import GROUND, STOPPING, SwitchPoint, SwitchTracker
 
@@ -151,6 +154,10 @@ class ModeManager(Node):
         # 빌드 매니페스트의 C 완료 기준 "SLAM 재개" 에 해당한다.
         self.reset_loc = bool(p("reset_localization_after_flight", True).value)
         self.ekf_srv = p("ekf_set_pose_service", "/set_pose").value
+        # 재설정은 계획 착륙점이 아니라 그때 /odom 측정 자세로 (landing_reset_pose 주석).
+        # 측정이 계획 착륙점에서 이보다 멀면(실기체 바퀴 odom 등) 계획값을 쓴다.
+        self.reset_meas_dist = float(p("reset_from_odom_max_dist", 0.5).value)
+        self.odom_meas = None          # (x, y, yaw, 시각) — /odom 원본 측정
         # 비행 중 SLAM 정지 — 인터페이스 규약 ① 의 "비행 중 정지, 착륙 후 재보정"
         self.pause_slam = bool(p("pause_slam_during_flight", True).value)
         self.slam_srv = p("slam_pause_service",
@@ -176,7 +183,17 @@ class ModeManager(Node):
 
         self.create_subscription(ModeSwitchPlan, "/mode_switch_points",
                                  self._on_plan, LATCHED)
+        # 물리 비행 백엔드가 읽는 최신 상태 (/odom 마다 갱신, 비행 중에도)
+        self.latest_state: State | None = None
         self.create_subscription(Odometry, "/odom", self._on_odom, 20)
+        # 비행 전력 실측(시뮬 로터) — energy_logger(air_source: rotor_sim) 가 낸다 (F-4).
+        # 비행 구간 동안 적분해 계획 에너지와 나란히 찍는다.
+        self.flight_j: float | None = None        # 진행 중인 비행의 누적 J (None = 안 잼)
+        self.plan_flight_wh = float("nan")        # 마지막 계획의 total_flight_energy
+        self.plan_n_pairs = 0
+        self.flight_plan_wh = float("nan")        # 진행 중인 비행과 비교할 계획 에너지
+        self._air_last: tuple[float, float] | None = None
+        self.create_subscription(Float32, "/energy/air_power", self._on_air_power, 10)
         # 플래너의 실제 경로 — 비행을 이착륙점 직선이 아니라 공중 경로대로 하려고 (2026-11-29)
         self.last_plan_poses: list[tuple[float, float, float]] = []
         self.create_subscription(NavPath, "/plan", self._on_plan_path, 10)
@@ -249,6 +266,9 @@ class ModeManager(Node):
     # ---------- 백엔드 ----------
     def _setup_backend(self):
         """자세 전송 경로를 고르고 백엔드를 만든다."""
+        if self.backend == "gz_multicopter":
+            self._setup_physical_backend()
+            return
         if self.backend not in ("sim", "gazebo"):
             self.be = make_backend(self.backend)
             self.get_logger().info(f"백엔드 {self.be.name} — 로봇을 움직이지 않는다")
@@ -286,6 +306,60 @@ class ModeManager(Node):
         self.get_logger().info(
             f"백엔드 {self.be.name}:{style} — 월드 {self.world} · 모델 {self.model}")
 
+    def _setup_physical_backend(self):
+        """가상 로터 물리 비행 (FLIGHT_SIM_PLAN F-2). 자세를 쓰지 않고 속도 명령을 낸다.
+
+        /drobot/cmd_vel  geometry_msgs/Twist — 몸체 프레임 속도 (gz MulticopterVelocityControl)
+        /drobot/enable   std_msgs/Bool       — 모터 켜기/끄기
+        둘 다 drobot_bringup/config/common/ros_gz_bridge.yaml 이 Gazebo 로 넘긴다.
+        """
+        p = self.declare_parameter
+        cmd_topic = p("flight_cmd_topic", "/drobot/cmd_vel").value
+        en_topic = p("flight_enable_topic", "/drobot/enable").value
+        rate = float(p("flight_control_rate", 50.0).value)
+        self.flight_cmd_pub = self.create_publisher(Twist, cmd_topic, 10)
+        self.flight_en_pub = self.create_publisher(Bool, en_topic, 10)
+
+        def send(c: Command):
+            t = Twist()
+            t.linear.x, t.linear.y, t.linear.z = c.vx, c.vy, c.vz
+            t.angular.z = c.yaw_rate
+            self.flight_cmd_pub.publish(t)
+
+        def set_enable(on: bool):
+            # 한 번만 보내면 브리지가 놓칠 수 있어 몇 번 보낸다 (Bool 은 상태라 중복이 무해하다)
+            for _ in range(3):
+                self.flight_en_pub.publish(Bool(data=bool(on)))
+                time.sleep(0.02)
+
+        self.be = make_backend(
+            "gz_multicopter", send=send, get_state=self._flight_state,
+            set_enable=set_enable, now=self._now, wall_sleep=time.sleep, rate_hz=rate)
+        self.get_logger().info(
+            f"백엔드 {self.be.name} — 가상 로터 물리 비행 · 명령 {cmd_topic} · "
+            f"모터 {en_topic} · {rate:.0f} Hz")
+
+    def _flight_state(self) -> State | None:
+        """물리 비행 백엔드가 읽는 상태 (map 프레임).
+
+        /odom 은 odom 프레임이다. map->odom 을 TF 로 얻어 2D 로 옮긴다 (비행 중에는 SLAM 을
+        멈추므로 그 변환이 고정이다). TF 가 없으면 항등으로 본다 — slam:=false 시뮬에서는
+        map->odom 이 항등이라 같다.
+        """
+        s = self.latest_state
+        if s is None:
+            return None
+        try:
+            tf = self.tf_buf.lookup_transform(self.map_frame, "odom", Time())
+            tr, q = tf.transform.translation, tf.transform.rotation
+            th = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y ** 2 + q.z ** 2))
+        except Exception:
+            return s
+        c, sn = math.cos(th), math.sin(th)
+        return State(t=s.t, x=tr.x + c * s.x - sn * s.y, y=tr.y + sn * s.x + c * s.y,
+                     z=s.z + tr.z, yaw=s.yaw + th,
+                     vx=c * s.vx - sn * s.vy, vy=sn * s.vx + c * s.vy, vz=s.vz, tilt=s.tilt)
+
     def _send_via_service(self, p: Pose) -> bool:
         req = SetEntityPose.Request()
         req.entity.name = self.model
@@ -322,6 +396,10 @@ class ModeManager(Node):
         self.get_logger().info(
             f"계획 수신 — 전환점 {len(pts)}개 · "
             f"예상 비행 에너지 {msg.total_flight_energy:.2f} Wh")
+        # 비행 에너지 실측과 비교할 계획값 (F-4). 이착륙점의 estimated_energy_cost 는
+        # 전환 비용만이고 순항은 total_flight_energy 에만 들어 있다 (hybrid_astar_planner.cpp).
+        self.plan_flight_wh = float(msg.total_flight_energy)
+        self.plan_n_pairs = len({p.pair_id for p in pts})
         # 수준마다 다른 줄에서 찍는다. rclpy 는 같은 줄(호출 위치)에서 수준을 바꿔 찍으면
         # ValueError('Logger severity cannot be changed between calls.') 를 낸다. 예전에는
         # 한 줄에서 log[level](...) 로 찍어, info 만 나오던 중 '1회 비행거리 초과' warn 이
@@ -382,6 +460,9 @@ class ModeManager(Node):
         q = msg.pose.pose.orientation
         self.yaw = math.atan2(2 * (q.w * q.z + q.x * q.y),
                               1 - 2 * (q.y ** 2 + q.z ** 2))
+        self.latest_state = self._odom_state(msg)
+        p0 = msg.pose.pose.position
+        self.odom_meas = (p0.x, p0.y, self.yaw, self._now())
 
         # 비행 중에는 전환 판정을 멈춘다. 백엔드가 자세를 쓰고 있어서
         # 위치가 계속 바뀌고, 그걸 '도달' 로 잘못 읽으면 안 된다.
@@ -446,6 +527,32 @@ class ModeManager(Node):
             # (비행 구간 전체를 백엔드가 한 번에 수행하기 때문).
             after = self.tracker.complete(t)
             self.get_logger().info(f"  → {after}")
+
+    def _on_air_power(self, msg: Float32):
+        """비행 구간 동안만 전력을 적분한다 (사다리꼴, sim time)."""
+        t, p = self._now(), float(msg.data)
+        if self.flight_j is not None and self._air_last is not None:
+            t0, p0 = self._air_last
+            if 0.0 < t - t0 < 1.0:
+                self.flight_j += 0.5 * (p0 + p) * (t - t0)
+        self._air_last = (t, p)
+
+    @staticmethod
+    def _odom_state(msg: Odometry) -> State:
+        """/odom -> State (odom 프레임). twist 는 몸체(child) 프레임이라 회전해서 넣는다."""
+        p, q, v = msg.pose.pose.position, msg.pose.pose.orientation, msg.twist.twist.linear
+        w, x, y, z = q.w, q.x, q.y, q.z
+        # 쿼터니언 회전행렬 (몸체 -> odom)
+        r00, r01, r02 = 1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)
+        r10, r11, r12 = 2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)
+        r20, r21, r22 = 2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)
+        yaw = math.atan2(r10, r00)
+        tilt = math.acos(max(-1.0, min(1.0, r22)))      # 몸체 z 축과 연직의 각
+        t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        return State(t=t, x=p.x, y=p.y, z=p.z, yaw=yaw,
+                     vx=r00 * v.x + r01 * v.y + r02 * v.z,
+                     vy=r10 * v.x + r11 * v.y + r12 * v.z,
+                     vz=r20 * v.x + r21 * v.y + r22 * v.z, tilt=tilt)
 
     def _limit_ground_speed(self, pct: float | None):
         """지상 컨트롤러 속도 상한을 건다. None 이면 해제.
@@ -516,6 +623,10 @@ class ModeManager(Node):
         self.flight_seg = seg
         self.flight_up = up
         self.flight_result = None
+        self.flight_j = 0.0                       # 비행 에너지 적분 시작 (변신 포함)
+        # 쌍이 하나인 계획이면 total_flight_energy 가 곧 이 구간의 계획 에너지다.
+        # 여럿이면 구간별 순항 에너지가 메시지에 없어 비교하지 않는다.
+        self.flight_plan_wh = self.plan_flight_wh if self.plan_n_pairs == 1 else float("nan")
         self._limit_ground_speed(self.flight_speed_pct)
         # 스캔이 점프하기 전에 멈춰야 한다 (위 함수 주석 참고)
         if self.pause_slam:
@@ -579,6 +690,7 @@ class ModeManager(Node):
         ok, seg = self.flight_result, self.flight_seg
         self.flight_seg = None
         self.flight_result = None
+        self._log_flight_energy(seg)
 
         # 성공이든 실패든 되돌린다. 안 풀면 로봇이 영영 1% 속도로 기어다니거나
         # SLAM 이 멈춘 채로 남아, 원인을 찾기 어려운 상태가 된다.
@@ -621,10 +733,41 @@ class ModeManager(Node):
         #   1) EKF 를 착륙 지점으로 다시 맞춘다 (odom->base_footprint)
         #   2) 그다음 SLAM 을 재개한다 — 고쳐진 자세에서 다시 매칭하게
         # 반대로 하면 SLAM 이 옛 자세 기준으로 스캔을 받아 더 틀어진다.
+        # 물리 비행(gz_multicopter)도 같은 길이다 — 측정 자세가 곧 실제로 날아온 자리라
+        # 재설정해도 그대로다. 운동학 재생(sim)·실기체는 landing_reset_pose 가 고른다.
         if self.reset_loc:
-            self._reset_localization(seg.x1, seg.y1, seg.final_yaw)
+            meas = None
+            if self.odom_meas is not None and self._now() - self.odom_meas[3] <= 0.5:
+                meas = self.odom_meas[:3]
+            rx, ry, ryaw, src = landing_reset_pose(
+                (seg.x1, seg.y1), seg.final_yaw, meas, self.reset_meas_dist)
+            dyaw = math.atan2(math.sin(ryaw - seg.final_yaw), math.cos(ryaw - seg.final_yaw))
+            self.get_logger().info(
+                f"  위치추정 재설정 자세: {src} ({rx:.2f}, {ry:.2f}, {math.degrees(ryaw):.1f}°) "
+                f"· 계획 방향과 {math.degrees(dyaw):+.1f}°")
+            self._reset_localization(rx, ry, ryaw)
         if self.pause_slam:
             self._set_slam_paused(False)
+
+    def _log_flight_energy(self, seg: FlightSegment):
+        """비행 한 구간의 실측(시뮬 로터) 에너지를 계획값과 나란히 찍는다."""
+        j, self.flight_j = self.flight_j, None
+        if j is None:
+            return
+        planned = self.flight_plan_wh
+        switch_wh = self.tracker.pair_energy_wh(self.flight_up) if self.flight_up else float("nan")
+        if self._air_last is None:
+            self.get_logger().info(
+                "  비행 에너지 — /energy/air_power 가 없다 (energy_logger 를 air_source: rotor_sim 으로)")
+            return
+        wh = j / 3600.0
+        if planned == planned and planned > 1e-9:          # NaN 이 아니면
+            cmp = (f"계획(에너지 모델, 순항+이착륙) {planned:.2f} Wh · 실측/계획 {wh / planned:.2f}배 "
+                   f"(그중 이착륙 전환 {switch_wh:.2f} Wh)")
+        else:
+            cmp = (f"계획 비교 안 함 — 비행 쌍이 여럿이라 이 구간의 순항 에너지가 계획 메시지에 없다 "
+                   f"(이착륙 전환 {switch_wh:.2f} Wh)")
+        self.get_logger().info(f"  비행 에너지 실측(시뮬 로터) {wh:.2f} Wh · {cmp}")
 
     def _set_slam_paused(self, want: bool):
         """SLAM 의 새 스캔 처리를 멈추거나 재개한다.

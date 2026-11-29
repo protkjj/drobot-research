@@ -93,3 +93,16 @@
   ros_type_name: "std_msgs/msg/Float64"
   gz_type_name: "gz.msgs.Double"
   direction: ROS_TO_GZ
+# 비행 (가상 로터, drobot_description/urdf/rotors.xacro) — documents/FLIGHT_SIM_PLAN.md F-1
+# Nav2 의 /cmd_vel(DiffDrive) 과 다른 토픽이다. 둘이 섞이지 않는다.
+# 속도 명령: linear 는 몸체 프레임(flight_com), angular.z 는 요 rate. 제어기에 적분항이 없다.
+- topic_name: "/drobot/cmd_vel"
+  ros_type_name: "geometry_msgs/msg/Twist"
+  gz_type_name: "gz.msgs.Twist"
+  direction: ROS_TO_GZ
+
+# 모터 켜기/끄기 — 기본은 꺼짐. 지상에서는 꺼 둔다.
+- topic_name: "/drobot/enable"
+  ros_type_name: "std_msgs/msg/Bool"
+  gz_type_name: "gz.msgs.Boolean"
+  direction: ROS_TO_GZ

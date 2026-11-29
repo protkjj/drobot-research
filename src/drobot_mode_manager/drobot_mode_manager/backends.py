@@ -34,10 +34,13 @@
 """
 from __future__ import annotations
 
+import math
 import shutil
 import subprocess
 from pathlib import Path
 
+from drobot_mode_manager.flight_controller import (
+    Command, DONE, FlightController, Gains, Limits)
 from drobot_mode_manager.flight_profile import FlightSegment, Pose, pose_at, sample
 
 GZ_BIN = "/opt/ros/jazzy/opt/gz_tools_vendor/bin/gz"
@@ -127,6 +130,116 @@ class GazeboBackend(Backend):
         return False
 
 
+class GzMulticopterBackend(Backend):
+    """가상 로터로 실제로 난다 — 물리 비행 (documents/FLIGHT_SIM_PLAN.md F-2).
+
+    운동학 재생(GazeboBackend)과 달리 로봇 자세를 쓰지 않는다. 추력은 Gazebo 의
+    MulticopterMotorModel 이, 자세·속도는 MulticopterVelocityControl 이 맡고,
+    여기서는 flight_controller 로 위치를 붙잡아 속도 명령을 낸다.
+
+    입출력은 주입받는다 (GazeboBackend 의 send 와 같은 원칙 — 테스트에서는 가짜)
+        get_state()      -> State | None   최신 상태 (map 프레임, sim time)
+        send(Command)                      /drobot/cmd_vel (몸체 프레임 속도)
+        set_enable(bool)                   /drobot/enable
+        now()            -> float          sim time [s]
+        wall_sleep(s)                      실제로 잠깐 쉬는 함수 (time.sleep)
+
+    시간은 sim time 으로 잰다. execute() 가 받는 sleep(벽시계)을 쓰면 RTF < 1 일 때
+    제어 주기와 단계 시간이 어긋난다.
+    """
+
+    name = "gz_multicopter"
+    physical = True        # 자세를 실제로 날아서 바꾼다 (운동학 재생과 구분하는 표시)
+
+    def __init__(self, get_state, send, set_enable, now, wall_sleep,
+                 rate_hz: float = 50.0, gains: Gains | None = None,
+                 limits: Limits | None = None, state_timeout: float = 1.0):
+        self.get_state = get_state
+        self.send = send
+        self.set_enable = set_enable
+        self.now = now
+        self.wall_sleep = wall_sleep
+        self.period = 1.0 / rate_hz
+        self.gains = gains
+        self.limits = limits
+        self.state_timeout = state_timeout      # s (sim) — 상태가 이만큼 안 오면 잃은 것으로 본다
+        self.last: FlightController | None = None   # 마지막 비행 (기록·테스트용)
+
+    def _wait_until(self, t_target: float, wall_cap: float = 2.0) -> bool:
+        """sim time 이 t_target 이 될 때까지 기다린다. 시뮬이 멈춰 있으면 False."""
+        waited = 0.0
+        while self.now() < t_target:
+            self.wall_sleep(0.002)
+            waited += 0.002
+            if waited > wall_cap:
+                return False
+        return True
+
+    def execute(self, seg: FlightSegment, log, sleep) -> bool:
+        s0 = self.get_state()
+        if s0 is None:
+            log.error("  [gz_multicopter] 상태(/odom)가 없다 — 뜨지 않는다")
+            return False
+        ctrl = FlightController(seg, s0, self.gains, self.limits)
+        self.last = ctrl
+        log.info(f"  [gz_multicopter] ({seg.x0:.2f}, {seg.y0:.2f}) -> ({seg.x1:.2f}, {seg.y1:.2f}) · "
+                 f"고도 {seg.altitude:.2f} m (출발 z {s0.z:+.2f}) · 경유점 {len(seg.waypoints)} · "
+                 f"계획 {seg.total_time:.1f} s")
+        self.set_enable(True)
+        noted = 0
+        t_next = self.now()
+        last_stamp, lost_since = s0.t, None
+        while True:
+            s = self.get_state()
+            if s is None or s.t <= last_stamp:
+                # 새 상태가 안 왔다. 잠깐은 기다리고, 오래면 잃은 것으로 본다.
+                lost_since = self.now() if lost_since is None else lost_since
+                if self.now() - lost_since > self.state_timeout:
+                    return self._blind_land(seg, ctrl, log)
+                if not self._wait_until(self.now() + self.period):
+                    return self._blind_land(seg, ctrl, log, why="시뮬 시간이 멈췄다")
+                continue
+            lost_since, last_stamp = None, s.t
+
+            cmd = ctrl.step(s)
+            for line in ctrl.notes[noted:]:
+                log.info(f"  [gz_multicopter] {line}")
+            noted = len(ctrl.notes)
+
+            if not cmd.enable:                      # 착지 확인 — 이제 꺼도 된다
+                self.send(Command(enable=False))
+                self.set_enable(False)
+                break
+            self.send(cmd)
+            t_next += self.period
+            if not self._wait_until(t_next):
+                return self._blind_land(seg, ctrl, log, why="시뮬 시간이 멈췄다")
+
+        if ctrl.phase == DONE:
+            e = math.hypot(seg.x1 - s.x, seg.y1 - s.y)
+            log.info(f"  [gz_multicopter] 착지 ({s.x:.2f}, {s.y:.2f}) · 착륙점과 {e:.2f} m · "
+                     f"순항 최대 오차 {ctrl.max_err:.2f} m (옆 {ctrl.max_cross:.2f} m @ t={ctrl.max_cross_at[0]:.1f} s, "
+                     f"뒤처짐 {ctrl.max_along:.2f} m) · {s.t - ctrl.t0:.1f} s")
+            return True
+        log.error(f"  [gz_multicopter] 중단하고 그 자리에 내렸다 — {ctrl.reason}")
+        return False
+
+    def _blind_land(self, seg, ctrl, log, why: str = "상태(/odom)를 잃었다") -> bool:
+        """상태 없이 내린다 — 천천히 내려가는 명령을 충분히 보낸 뒤 끈다."""
+        log.error(f"  [gz_multicopter] {why} — 제자리 하강 후 모터를 끈다")
+        lim = ctrl.lim
+        t_down = (seg.altitude - ctrl.z0) / lim.descend_slow + 3.0
+        t_end = self.now() + t_down
+        waited = 0.0
+        while self.now() < t_end and waited < t_down * 3:
+            self.send(Command(vz=-lim.descend_slow))
+            self.wall_sleep(self.period)
+            waited += self.period
+        self.send(Command(enable=False))
+        self.set_enable(False)
+        return False
+
+
 def cli_sender(world: str, model: str = "drobot", gz_bin: str = GZ_BIN,
                timeout_ms: int = 2000):
     """gz service CLI 로 자세를 보내는 함수를 만든다 (대비책).
@@ -168,8 +281,14 @@ class Px4Backend(Backend):
 
 
 def make_backend(name: str, send=None, style: str = "animate",
-                 dt: float = 0.05) -> Backend:
-    """name: sim|gazebo -> Gazebo, px4 -> PX4(미구현), 그 외 -> 아무것도 안 함."""
+                 dt: float = 0.05, **io) -> Backend:
+    """name: sim|gazebo -> Gazebo(운동학 재생), gz_multicopter -> 물리 비행,
+    px4 -> PX4(미구현), 그 외 -> 아무것도 안 함.
+
+    gz_multicopter 는 io 로 get_state·send·set_enable·now·wall_sleep 를 받는다.
+    """
+    if name == "gz_multicopter":
+        return GzMulticopterBackend(send=send, **io)
     if name in ("sim", "gazebo"):
         if send is None:
             raise ValueError("gazebo 백엔드에는 자세 전송 함수가 필요하다")
