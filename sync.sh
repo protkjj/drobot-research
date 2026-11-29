@@ -12,6 +12,8 @@
 #   ./sync.sh watch        파일이 바뀔 때마다 자동 동기화 (Ctrl+C로 중지)
 #   ./sync.sh sim [world] [planner]   시뮬레이션 실행 (기본: medium_open proposed)
 #   ./sync.sh run <world> [planner]   시뮬레이션 + 목표 전송 + 궤적 기록 (포스터용)
+#       planner: proposed | rover_only | drone_only | shortest_hybrid | smac2d
+#                비교 대상(rover_only 등)은 proposed 와 같은 플래너에 제한만 건 것이다 (RUN 3-F)
 #       DROBOT_ENERGY=derived ./sync.sh run medium_open   <- 비행이 선택되는 세트
 #       DROBOT_ENERGY=estimated_v1 DROBOT_LAUNCH_ARGS="use_prior_map:=true slam:=false" \
 #         ./sync.sh run scn_mixed                         <- 추정 에너지 세트 + 상황별 맵 (RUN 3-D)
@@ -80,6 +82,11 @@ RSYNC_OPTS=(
 # drobot_nav2_plugins 의 ModeAwareController·ModeAwareProgressChecker 를 쓰고,
 # 변신 노드(transform_manager)는 drobot_controller 에 있다. 빠져 있으면 빌드는
 # 조용히 성공하고 시뮬에서 controller_server 가 플러그인을 못 찾는다 (RUN 3-C).
+# 아는 플래너(방식). src/drobot_bringup/config/planner_variants.yaml 의 methods + smac2d 와
+# 같아야 한다 (test_param_consistency.py 가 본다). 이 스크립트를 돌리는 쪽에는 PyYAML 이
+# 없을 수 있어 목록을 여기에도 둔다.
+KNOWN_PLANNERS="smac2d proposed rover_only drone_only shortest_hybrid"
+
 PKGS="drobot_msgs drobot_hybrid_planner drobot_costmap_2_5d drobot_nav2_plugins \
 drobot_mode_manager drobot_experiments drobot_energy_model \
 drobot_bringup drobot_description drobot_controller"
@@ -188,10 +195,15 @@ check_sim_args() {
   case "$world" in
     -*) echo "오류: 월드 이름에 플래그가 들어왔다 ('$world')." >&2; ok=1 ;;
   esac
+  # 모르는 이름은 멈춘다. 예전에는 경고만 하고 넘겼는데, launch 가 proposed 가 아닌 이름을
+  # 전부 SMAC 2D 로 돌려서 '로버 only 로 적힌 SMAC 실행' 이 나올 수 있었다 (2026-11-29).
   case "$planner" in
-    smac2d|proposed) ;;
     -*|"") echo "오류: 플래너 이름이 이상하다 ('$planner')." >&2; ok=1 ;;
-    *) echo "경고: 모르는 플래너 '$planner' (아는 것: smac2d proposed)" >&2 ;;
+    *)
+      case " $KNOWN_PLANNERS " in
+        *" $planner "*) ;;
+        *) echo "오류: 모르는 플래너 '$planner' (아는 것: $KNOWN_PLANNERS)" >&2; ok=1 ;;
+      esac ;;
   esac
   case "$mode" in
     headless|gui) ;;
@@ -290,6 +302,8 @@ do_run() {
   local planner="${3:-proposed}"
   local energy="${DROBOT_ENERGY:-default}"
   local json="sim_${world}_${energy}.json"
+  # 비교 대상은 이름에 방식을 넣는다 — 같은 월드·세트의 제안 방식 기록을 덮어쓰지 않게.
+  [ "$planner" != proposed ] && json="sim_${world}_${planner}_${energy}.json"
   # 재현 실험용 (선택): 목표를 직접 주거나 기록 시간을 늘린다.
   #   DROBOT_RUN_GOAL="1.68 10.33" DROBOT_RUN_TIMEOUT=300 ./sync.sh run base_map_h0.5
   local extra=""
@@ -369,6 +383,18 @@ do_run() {
   case " ${DROBOT_LAUNCH_ARGS:-} " in
     *" slam:=false "*) mm_args="$mm_args -p pause_slam_during_flight:=false" ;;
   esac
+  # 방식이 mode_manager 값을 바꾸면 그것도 넘긴다 (드론 only: 1 회 비행 거리 한계를 푼다 —
+  # 플래너만 풀면 18 m 비행을 계획해도 mode_manager 가 5 m 한계로 거부한다).
+  # 표는 config/planner_variants.yaml 한 곳이고 컨테이너 안에서 읽는다. DROBOT_MM_ARGS 가
+  # 뒤에 와서 손으로 준 값이 이긴다.
+  local variant_mm
+  if ! variant_mm=$(ssh "$REMOTE" "docker exec drobot_ros2 python3 /app/tools/planner_variant.py mm-args $planner"); then
+    echo "!! 방식 '$planner' 의 mode_manager 값을 읽지 못했다 (tools/planner_variant.py)" >&2
+    stop_sim
+    return 1
+  fi
+  mm_args="$(printf '%s %s' "$variant_mm" "$mm_args" | tr -s ' ')"
+  mm_args="${mm_args# }"; mm_args="${mm_args% }"
 
   echo "==> mode_manager 기동${mm_args:+ ($mm_args)}"
   ssh "$REMOTE" "docker exec -d drobot_ros2 bash -lc '

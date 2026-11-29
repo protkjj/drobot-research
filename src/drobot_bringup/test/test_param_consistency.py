@@ -59,6 +59,7 @@ ELEVATION_FILE = ROOT / 'src/drobot_costmap_2_5d/config/elevation_params.yaml'
 PHYSICAL_FILE = ROOT / 'src/drobot_description/config/robot_physical.yaml'
 MODE_SWITCH_FILE = ROOT / 'src/drobot_mode_manager/config/mode_switch_params.yaml'
 BENCH_ASSUMPTIONS = ROOT / 'benchmark/config/benchmark_assumptions.yaml'
+PLANNER_VARIANTS = ROOT / 'src/drobot_bringup/config/planner_variants.yaml'
 
 COSTMAPS = ('local_costmap', 'global_costmap')
 
@@ -226,3 +227,92 @@ def test_height_layer_matches_planner(name):
     assert h['height_unit'] == grid['height_unit']
     assert h['source_layer'] == grid['terrain_layer']
     assert gc['plugins'].index(h['source_layer']) < gc['plugins'].index(layer)
+
+
+# ---------------------------------------------------------------------------
+# 비교 대상 (config/planner_variants.yaml) — 2026-11-29
+# ---------------------------------------------------------------------------
+# 플래너가 아는 값. hybrid_astar_planner.cpp 의 configure 와 맞춰 둔다.
+KNOWN_MODALS = {'rover_detour', 'rover_climb', 'hybrid', 'drone_only'}
+KNOWN_OBJECTIVES = {'energy', 'distance'}
+
+
+def _methods() -> dict:
+    return _load(PLANNER_VARIANTS)['methods']
+
+
+def test_planner_variants_has_the_logged_methods():
+    """실험 기록(record_run --planner)에 쓰는 이름이 방식 목록에 있어야 한다."""
+    methods = _methods()
+    for name in ('proposed', 'rover_only', 'drone_only', 'shortest_hybrid'):
+        assert name in methods, f'planner_variants.yaml 에 {name} 가 없다'
+    assert not (methods['proposed'].get('planner') or {}), 'proposed 는 아무것도 덮어쓰지 않는다'
+
+
+@pytest.mark.parametrize('name', sorted(NAV2_FILES))
+def test_planner_variants_override_keys_that_exist(name):
+    """
+    비교 대상이 덮어쓰는 키는 nav2 파일의 GridBased 에 실제로 있어야 한다.
+
+    없는 키를 덮어쓰려 하면 launch 는 조용히 지나가고 플래너는 기본값(제안 방식)으로 돈다 —
+    로버 only 로 기록된 실행이 사실은 제안 방식인 채로 남는다.
+    """
+    grid = _load(NAV2_FILES[name])['planner_server']['ros__parameters']['GridBased']
+    assert grid['modal'] == 'hybrid', 'nav2 파일의 기본은 제안 방식이어야 한다'
+    assert grid['objective'] == 'energy', 'nav2 파일의 기본은 제안 방식이어야 한다'
+    for method, spec in _methods().items():
+        for key, value in (spec.get('planner') or {}).items():
+            assert key in grid, f'{method}: GridBased.{key} 가 {NAV2_FILES[name].name} 에 없다'
+            if key == 'modal':
+                assert value in KNOWN_MODALS, f'{method}: 모르는 modal {value!r}'
+            if key == 'objective':
+                assert value in KNOWN_OBJECTIVES, f'{method}: 모르는 objective {value!r}'
+
+
+def test_planner_names_agree_across_files():
+    """
+    방식 이름을 따로 적어 둔 세 곳이 방식 표와 같아야 한다.
+
+      sync.sh 의 KNOWN_PLANNERS            — 돌리는 쪽에 PyYAML 이 없을 수 있어 목록을 따로 둔다
+      trial_summary.PLANNERS               — 실험 기록의 planner 열에 들어갈 수 있는 이름
+      tools/planner_variant.py             — 방식 표 밖의 플래너(smac2d)
+
+    한 곳에만 이름을 더하면, sync.sh 는 받는데 launch 가 거부하거나 기록이 거부된다.
+    """
+    import re
+    want = set(_methods()) | {'smac2d'}
+
+    sync = (ROOT / 'sync.sh').read_text()
+    m = re.search(r'^KNOWN_PLANNERS="([^"]*)"', sync, re.M)
+    assert m, 'sync.sh 에 KNOWN_PLANNERS 가 없다'
+    assert set(m.group(1).split()) == want, f'sync.sh KNOWN_PLANNERS 와 방식 표가 다르다: {m.group(1)}'
+
+    summary = (ROOT / 'src/drobot_experiments/drobot_experiments/trial_summary.py').read_text()
+    m = re.search(r'^PLANNERS = \[(.*?)\]', summary, re.M | re.S)
+    assert m, 'trial_summary.py 에 PLANNERS 가 없다'
+    names = set(re.findall(r'"([a-z0-9_]+)"', m.group(1)))
+    assert names == want, f'trial_summary.PLANNERS 와 방식 표가 다르다: {sorted(names)}'
+
+    helper = (ROOT / 'tools/planner_variant.py').read_text()
+    m = re.search(r'^OTHER_PLANNERS = \(([^)]*)\)', helper, re.M)
+    assert m and set(re.findall(r"'([a-z0-9_]+)'", m.group(1))) == {'smac2d'}
+
+
+def test_planner_variants_mode_manager_keys_exist():
+    """mode_manager 에 덮어쓰는 키도 mode_switch_params.yaml 에 있는 이름이어야 한다."""
+    mm = _load(MODE_SWITCH_FILE)['mode_manager']['ros__parameters']
+    for method, spec in _methods().items():
+        for key in (spec.get('mode_manager') or {}):
+            assert key in mm, f'{method}: mode_manager 에 {key} 파라미터가 없다'
+
+
+def test_drone_only_lifts_the_flight_segment_limit_on_both_sides():
+    """
+    드론 only 는 한 번에 난다 — 플래너와 mode_manager 양쪽의 구간 제약을 같이 풀어야 한다.
+
+    한쪽만 풀면 플래너는 18 m 비행을 계획하고 mode_manager 는 5 m 한계로 거부한다.
+    """
+    spec = _methods()['drone_only']
+    assert spec['planner']['modal'] == 'drone_only'
+    assert float(spec['planner']['max_flight_segment']) <= 0.0      # 0 이하 = 제한 없음
+    assert float(spec['mode_manager']['max_flight_distance']) >= 100.0

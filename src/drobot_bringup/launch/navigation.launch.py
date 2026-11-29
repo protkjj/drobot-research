@@ -42,6 +42,22 @@ def with_render_engine(world_file, engine):
     return path
 
 
+def _planner_methods(bringup_pkg):
+    """config/planner_variants.yaml 의 methods — {이름: {'planner': {...}, 'mode_manager': {...}}}.
+
+    비교 대상(rover_only · drone_only · shortest_hybrid)은 제안 방식과 같은 플래너에
+    여기 적힌 값만 덮어쓴 것이다. 파일을 못 읽으면 조용히 proposed 만으로 돌지 않고 멈춘다 —
+    비교 대상 실행이 제안 방식으로 기록되는 일을 막는다.
+    """
+    import yaml
+    path = os.path.join(bringup_pkg, 'config', 'planner_variants.yaml')
+    with open(path) as f:
+        methods = (yaml.safe_load(f) or {}).get('methods')
+    if not isinstance(methods, dict) or 'proposed' not in methods:
+        raise RuntimeError(f'{path} 에 methods.proposed 가 없다')
+    return methods
+
+
 def _spawn_for(bringup_pkg, world, context):
     """(spawn_x, spawn_y, spawn_yaw 문자열, goal_x, goal_y) — spawn_positions.yaml 과 인자에서."""
     import math
@@ -204,9 +220,15 @@ def launch_setup(context):
     #                  상당이라, 길이 막혔거나 우회가 약 52 m 를 넘을 때만 난다.
     #   estimated_v0 : 같은 방식으로 추정한 v0(3.2 kg, 8 인치) 값 — 주행 29 W, 비행 725 W.
     #   default·derived 의 값은 근거 없는 자리값이다.
+    #
+    # 비교 대상 (2026-11-29) — config/planner_variants.yaml
+    #   rover_only · drone_only · shortest_hybrid 는 proposed 와 같은 플래너·같은 nav2
+    #   파일을 쓰고, GridBased 의 modal · objective · max_flight_segment 만 덮어쓴다.
     planner = context.launch_configurations.get('planner', 'smac2d')
     energy = context.launch_configurations.get('energy', 'default')
-    if planner == 'proposed':
+    methods = _planner_methods(bringup_pkg)
+    planner_rewrites = {}
+    if planner in methods:
         energy_files = {
             'default': 'nav2_params_hybrid.yaml',
             'derived': 'nav2_params_hybrid_derived.yaml',
@@ -219,11 +241,19 @@ def launch_setup(context):
                 f"energy:={energy} 는 없는 세트다. 쓸 수 있는 값: {', '.join(energy_files)}")
         fname = energy_files[energy]
         nav2_params = os.path.join(bringup_pkg, 'config', 'navigation', fname)
-    else:
+        # 전체 경로 키로 덮어쓴다 — 다른 노드의 같은 이름 키를 건드리지 않게.
+        planner_rewrites = {
+            f'planner_server.ros__parameters.GridBased.{key}': str(value)
+            for key, value in (methods[planner].get('planner') or {}).items()}
+    elif planner == 'smac2d':
         nav2_params = os.path.join(
             bringup_pkg, 'config', 'navigation', 'nav2_params.yaml')
+    else:
+        raise RuntimeError(
+            f"planner:={planner} 는 없는 방식이다. 쓸 수 있는 값: smac2d, {', '.join(methods)}")
     print(f"[INFO] planner={planner} energy={energy} "
-          f"-> {os.path.basename(nav2_params)}")
+          f"-> {os.path.basename(nav2_params)}"
+          + (f' + {planner_rewrites}' if planner_rewrites else ''))
 
     # ========== 정답 높이맵 (prior_map) ==========
     # 센서는 표면만 본다. global_costmap 은 track_unknown_space: false 라
@@ -259,7 +289,7 @@ def launch_setup(context):
     nav2_params = RewrittenYaml(
         source_file=nav2_params,
         root_key='',
-        param_rewrites={'prior_map': prior_map},
+        param_rewrites={'prior_map': prior_map, **planner_rewrites},
         convert_types=True,
     )
     bt_xml = os.path.join(bringup_pkg, 'config', 'navigation', 'navigate_with_replanning.xml')
@@ -566,17 +596,19 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'planner',
             default_value='smac2d',
-            choices=['smac2d', 'proposed'],
             description=(
-                'Global planner: smac2d(baseline, 지상 전용) 또는 '
-                'proposed(하이브리드 A* + 2.5D elevation)'
+                'Global planner: smac2d(Nav2 SMAC 2D, 지상 전용) | '
+                'proposed(하이브리드 A* + 2.5D elevation) | '
+                '비교 대상 rover_only · drone_only · shortest_hybrid '
+                '(proposed 와 같은 플래너에 제한만 건다 — config/planner_variants.yaml). '
+                '모르는 이름이면 멈춘다.'
             )
         ),
         DeclareLaunchArgument(
             'energy',
             default_value='default',
             description="에너지 파라미터 세트: default | derived | estimated_v0 | estimated_v1 "
-                        "(proposed 플래너에서만 의미 있음)",
+                        "(smac2d 를 뺀 모든 방식에서 쓰인다)",
         ),
         DeclareLaunchArgument(
             'startup_delay',
