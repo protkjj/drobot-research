@@ -177,6 +177,8 @@ void HybridAStarPlanner::configure(
   publish_switch_plan_ = getB(node, p + "publish_mode_switch_plan", publish_switch_plan_);
   start_relax_radius_ = getD(node, p + "start_relax_radius", start_relax_radius_);
   goal_tolerance_ = getD(node, p + "goal_tolerance", goal_tolerance_);
+  log_alternative_ = getB(node, p + "log_alternative", log_alternative_);
+  alternative_timeout_ = getD(node, p + "alternative_timeout", alternative_timeout_);
 
   spec_params_.flight_clearance = getD(node, p + "flight_clearance", 0.8);
   // 비행 한 구간 최대 거리 — 인터페이스 규약 SSOT max_flight_distance.
@@ -345,28 +347,43 @@ void HybridAStarPlanner::deactivate()
 // ---------------------------------------------------------------------------
 HybridAStarPlanner::SearchResult HybridAStarPlanner::search(
   const State & start, const State & goal,
-  const std::function<bool()> & cancel_checker) const
+  const std::function<bool()> & cancel_checker,
+  SearchMode mode, double timeout_s) const
 {
   SearchResult result;
   const auto t0 = steady_clock::now();
+  const double time_limit = timeout_s > 0.0 ? timeout_s : timeout_s_;
+
+  // RequireFlight: '바퀴로 못 가는 칸 위를 날았나(flew)' 를 상태에 붙인다. 그런 경로만
+  // 목표로 인정한다. 그냥 '한 번 이착륙' 이면 평지에서 제자리 이착륙을 끼운 지상 경로가
+  // 답이 돼 비교가 무의미했다 (2026-11-29 확인: 여유비용이 지상 경로와 똑같고 9 s 만 길었다).
+  const bool need_fly = (mode == SearchMode::RequireFlight);
+  const auto key = [&](const State & s, bool flew) -> size_t {
+      const size_t i = spec_->index(s);
+      return need_fly ? i * 2 + (flew ? 1 : 0) : i;
+    };
 
   // g[s] = 시작점에서 s까지의 최소 비용
   std::unordered_map<size_t, double> g;
   std::unordered_map<size_t, CostAccumulator> g_acc;
-  std::unordered_map<size_t, State> parent;
-  std::vector<bool> closed(spec_->numStates(), false);
+  std::unordered_map<size_t, std::pair<State, bool>> parent;
+  std::vector<bool> closed(spec_->numStates() * (need_fly ? 2 : 1), false);
 
   // 비행 거리 지배 판정. 같은 (셀, 고도)에서 먼저 꺼낸 상태는 g 가 같거나 작다
   // (h 가 같으므로 f 순서 = g 순서). 그 상태가 비행 거리도 같거나 짧았다면
   // 지금 상태로 갈 수 있는 곳은 전부 그쪽에서도 같거나 싼 비용으로 갈 수 있다.
   // 그래서 (셀, 고도)마다 지금까지 꺼낸 최소 비행 거리만 기억하고, 그보다 길면
   // 펼치지 않는다. 최적성을 잃지 않고 fbin 으로 늘어난 상태를 대부분 쳐낸다.
+  // RequireFlight 에서는 '장애물 위를 이미 난' 상태와 아닌 상태를 따로 센다 — 안 난 쪽이
+  // 비행 거리가 짧다고 이미 난 쪽을 쳐내면, 목표로 인정되는 경로를 잃는다.
   std::vector<float> min_flown;
+  const size_t fly_slots = need_fly ? 2 : 1;
   if (spec_->limitsFlight()) {
-    min_flown.assign(spec_->numAirKeys(), std::numeric_limits<float>::infinity());
+    min_flown.assign(
+      spec_->numAirKeys() * fly_slots, std::numeric_limits<float>::infinity());
   }
 
-  const size_t start_idx = spec_->index(start);
+  const size_t start_idx = key(start, false);
   g[start_idx] = 0.0;
   g_acc[start_idx] = CostAccumulator{};
 
@@ -378,6 +395,7 @@ HybridAStarPlanner::SearchResult HybridAStarPlanner::search(
     double f;
     uint64_t tie;
     State s;
+    bool flew;
     bool operator>(const Item & o) const
     {
       return f > o.f || (f == o.f && tie > o.tie);
@@ -385,7 +403,7 @@ HybridAStarPlanner::SearchResult HybridAStarPlanner::search(
   };
   std::priority_queue<Item, std::vector<Item>, std::greater<Item>> open;
   uint64_t counter = 0;
-  open.push({spec_->heuristic(start, goal), counter++, start});
+  open.push({spec_->heuristic(start, goal), counter++, start, false});
 
   std::vector<ProblemSpec::Edge> edges;
   edges.reserve(16);
@@ -395,12 +413,12 @@ HybridAStarPlanner::SearchResult HybridAStarPlanner::search(
     if ((result.n_expanded & 0x3FF) == 0) {
       const double elapsed =
         duration_cast<duration<double>>(steady_clock::now() - t0).count();
-      if (elapsed > timeout_s_) {
+      if (elapsed > time_limit) {
         result.timed_out = true;
         break;
       }
       if (cancel_checker && cancel_checker()) {
-        RCLCPP_WARN(logger_, "경로계획이 취소됐다 (%zu 노드 확장 후)", result.n_expanded);
+        result.canceled = true;
         break;
       }
     }
@@ -411,24 +429,26 @@ HybridAStarPlanner::SearchResult HybridAStarPlanner::search(
 
     const Item top = open.top();
     open.pop();
-    const size_t idx = spec_->index(top.s);
+    const size_t idx = key(top.s, top.flew);
     if (closed[idx]) {continue;}
     closed[idx] = true;
     if (top.s.mode == AIR && !min_flown.empty()) {
-      float & best = min_flown[spec_->airKey(top.s)];
+      float & best = min_flown[spec_->airKey(top.s) * fly_slots + (top.flew ? 1 : 0)];
       if (top.s.flown >= best) {continue;}   // 지배당함
       best = top.s.flown;
     }
     ++result.n_expanded;
 
-    if (top.s == goal) {
+    if (top.s == goal && (!need_fly || top.flew)) {
       // 경로 복원
       State cur = top.s;
+      bool cur_flew = top.flew;
       result.path.push_back(cur);
       while (true) {
-        auto it = parent.find(spec_->index(cur));
+        auto it = parent.find(key(cur, cur_flew));
         if (it == parent.end()) {break;}
-        cur = it->second;
+        cur = it->second.first;
+        cur_flew = it->second.second;
         result.path.push_back(cur);
       }
       std::reverse(result.path.begin(), result.path.end());
@@ -440,7 +460,10 @@ HybridAStarPlanner::SearchResult HybridAStarPlanner::search(
 
     spec_->neighbors(top.s, edges);
     for (const auto & e : edges) {
-      const size_t nidx = spec_->index(e.next);
+      if (mode == SearchMode::GroundOnly && e.next.mode == AIR) {continue;}
+      const bool nflew = top.flew ||
+        (need_fly && e.next.mode == AIR && !spec_->groundOk(e.next.mx, e.next.my));
+      const size_t nidx = key(e.next, nflew);
       if (closed[nidx]) {continue;}
 
       const CostAccumulator new_acc = g_acc[idx] + e.acc;
@@ -450,8 +473,8 @@ HybridAStarPlanner::SearchResult HybridAStarPlanner::search(
       if (it == g.end() || new_g < it->second - 1e-12) {
         g[nidx] = new_g;
         g_acc[nidx] = new_acc;
-        parent[nidx] = top.s;
-        open.push({new_g + spec_->heuristic(e.next, goal), counter++, e.next});
+        parent[nidx] = {top.s, top.flew};
+        open.push({new_g + spec_->heuristic(e.next, goal), counter++, e.next, nflew});
       }
     }
   }
@@ -827,36 +850,23 @@ nav_msgs::msg::Path HybridAStarPlanner::createPlan(
   const SearchResult r = search(s_start, s_goal, cancel_checker);
 
   if (!r.found) {
-    RCLCPP_WARN(
-      logger_, "경로를 찾지 못했다 (%s, %zu 노드 확장, 고도 후보 %s)",
-      r.timed_out ? "타임아웃" : "해 없음", r.n_expanded,
-      levelsText(spec_->airLevels()).c_str());
+    if (r.canceled) {
+      // BT 가 새 계획을 위해 지금 것을 버린 것이다. '해 없음' 으로 찍으면 원인을 잘못 읽는다
+      // (2026-11-26: 취소를 '해 없음' 으로 보고 '이륙 조건도 안 맞았다' 고 잘못 판단했다).
+      RCLCPP_INFO(logger_, "경로계획 취소 (%zu 노드 확장 후)", r.n_expanded);
+    } else {
+      RCLCPP_WARN(
+        logger_, "경로를 찾지 못했다 (%s, %zu 노드 확장, 고도 후보 %s)",
+        r.timed_out ? "타임아웃" : "해 없음", r.n_expanded,
+        levelsText(spec_->airLevels()).c_str());
+    }
     return empty;
   }
 
-  std::vector<Waypoint> wps = toWaypoints(r.path);
-  double final_cost = r.cost;
-  // 로그의 E·T 는 실제로 내보내는 경로의 값이어야 한다. 예전에는 C 만 스무딩 후
-  // 값이고 E·T 는 스무딩 전 격자 경로 값이라 서로 맞지 않았다 (2026-11-20 확인:
-  // C=5.4224 인데 같은 줄의 E·T 로 계산하면 5.852).
-  CostAccumulator final_acc = r.acc;
-
-  if (smooth_path_) {
-    const std::vector<Waypoint> sm = smooth(wps);
-    // 스무딩 결과가 실제로 더 싼지 확인하고 채택 (최악의 경우 원본 유지)
-    CostAccumulator acc_sm;
-    bool ok = true;
-    CostAccumulator total;
-    for (size_t i = 0; i + 1 < sm.size(); ++i) {
-      if (!segmentCost(sm[i], sm[i + 1], acc_sm)) {ok = false; break;}
-      total += acc_sm;
-    }
-    if (ok && energy_.cost(total) <= r.cost) {
-      wps = sm;
-      final_cost = energy_.cost(total);
-      final_acc = total;
-    }
-  }
+  std::vector<Waypoint> wps;
+  double final_cost = 0.0;
+  CostAccumulator final_acc;
+  finalizePath(r, wps, final_cost, final_acc);
 
   const double elapsed =
     duration_cast<duration<double>>(steady_clock::now() - t0).count();
@@ -883,7 +893,87 @@ nav_msgs::msg::Path HybridAStarPlanner::createPlan(
     switch_plan_pub_->publish(buildSwitchPlan(wps, header));
   }
 
+  // 목표가 바뀐 첫 계획에서만 대안을 잰다 (2 Hz 재계획마다 하면 계획 시간이 두 배다).
+  const double gx = goal.pose.position.x, gy = goal.pose.position.y;
+  if (log_alternative_ && spec_->allowFly() &&
+    (!have_alt_goal_ || std::hypot(gx - alt_goal_x_, gy - alt_goal_y_) > 0.10))
+  {
+    const bool flies = std::any_of(
+      wps.begin(), wps.end(), [](const Waypoint & w) {return w.mode == AIR;});
+    if (logAlternative(s_start, s_goal, flies, final_cost, final_acc, cancel_checker)) {
+      have_alt_goal_ = true;
+      alt_goal_x_ = gx;
+      alt_goal_y_ = gy;
+    }
+  }
+
   return toPathMsg(wps, header);
+}
+
+
+void HybridAStarPlanner::finalizePath(
+  const SearchResult & r, std::vector<Waypoint> & wps,
+  double & cost, CostAccumulator & acc) const
+{
+  wps = toWaypoints(r.path);
+  cost = r.cost;
+  // 로그의 E·T 는 실제로 내보내는 경로의 값이어야 한다. 예전에는 C 만 스무딩 후
+  // 값이고 E·T 는 스무딩 전 격자 경로 값이라 서로 맞지 않았다 (2026-11-20 확인:
+  // C=5.4224 인데 같은 줄의 E·T 로 계산하면 5.852).
+  acc = r.acc;
+  if (!smooth_path_) {return;}
+
+  const std::vector<Waypoint> sm = smooth(wps);
+  // 스무딩 결과가 실제로 더 싼지 확인하고 채택 (최악의 경우 원본 유지)
+  CostAccumulator seg;
+  CostAccumulator total;
+  for (size_t i = 0; i + 1 < sm.size(); ++i) {
+    if (!segmentCost(sm[i], sm[i + 1], seg)) {return;}
+    total += seg;
+  }
+  if (energy_.cost(total) <= r.cost) {
+    wps = sm;
+    cost = energy_.cost(total);
+    acc = total;
+  }
+}
+
+
+bool HybridAStarPlanner::logAlternative(
+  const State & start, const State & goal, bool chosen_flies,
+  double chosen_cost, const CostAccumulator & chosen_acc,
+  const std::function<bool()> & cancel_checker) const
+{
+  // 고른 것과 반대 종류를 찾는다 — 비행을 골랐으면 지상만, 지상을 골랐으면 비행 포함.
+  const SearchMode mode = chosen_flies ? SearchMode::GroundOnly : SearchMode::RequireFlight;
+  const char * alt_name = chosen_flies ? "지상만" : "장애물 위 비행";
+  const char * chosen_name = chosen_flies ? "비행 포함" : "지상만";
+
+  const auto t0 = steady_clock::now();
+  const SearchResult a = search(start, goal, cancel_checker, mode, alternative_timeout_);
+  const double dt = duration_cast<duration<double>>(steady_clock::now() - t0).count();
+
+  if (a.canceled) {return false;}
+  if (!a.found) {
+    RCLCPP_INFO(
+      logger_, "대안 비교: 고른 것 = %s C=%.4f | 대안(%s) 없음 (%s, %zu 노드, %.2fs)",
+      chosen_name, chosen_cost, alt_name,
+      a.timed_out ? "타임아웃" : "해 없음", a.n_expanded, dt);
+    return true;
+  }
+  std::vector<Waypoint> wps;
+  double cost = 0.0;
+  CostAccumulator acc;
+  finalizePath(a, wps, cost, acc);
+  RCLCPP_INFO(
+    logger_,
+    "대안 비교: 고른 것 = %s C=%.4f (E=%.3fWh T=%.1fs 전환=%d 여유비용=%.3f) | "
+    "대안(%s) C=%.4f (E=%.3fWh T=%.1fs 전환=%d 여유비용=%.3f) | 대안이 C %+.4f (%+.1f%%) | %.2fs",
+    chosen_name, chosen_cost, chosen_acc.eTotal(), chosen_acc.time_s, chosen_acc.nSwitches(),
+    chosen_acc.clearance_penalty,
+    alt_name, cost, acc.eTotal(), acc.time_s, acc.nSwitches(), acc.clearance_penalty,
+    cost - chosen_cost, chosen_cost > 0.0 ? 100.0 * (cost - chosen_cost) / chosen_cost : 0.0, dt);
+  return true;
 }
 
 }  // namespace drobot_hybrid_planner

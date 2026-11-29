@@ -116,10 +116,32 @@ private:
     CostAccumulator acc;
     size_t n_expanded = 0;
     bool timed_out = false;
+    bool canceled = false;   ///< BT 가 취소했다 — '해 없음' 이 아니다
   };
 
+  /// 탐색이 받아들이는 경로의 종류.
+  ///   Any            지상·비행 자유 (본 계획)
+  ///   GroundOnly     비행 없이 (대안 비교용)
+  ///   RequireFlight  바퀴로 못 가는 칸 위를 한 번 이상 난 경로만 목표로 인정 (대안 비교용)
+  enum class SearchMode : uint8_t {Any, GroundOnly, RequireFlight};
+
+  /// timeout_s 가 0 이하면 timeout_s_ 를 쓴다.
   SearchResult search(
     const State & start, const State & goal,
+    const std::function<bool()> & cancel_checker,
+    SearchMode mode = SearchMode::Any, double timeout_s = 0.0) const;
+
+  /// 탐색 결과를 실제로 내보낼 경로로 다듬고 그 경로의 비용을 잰다 (스무딩 포함).
+  /// 본 경로와 대안이 같은 방식으로 비교되게 한 곳에 둔다.
+  void finalizePath(
+    const SearchResult & r, std::vector<Waypoint> & wps,
+    double & cost, CostAccumulator & acc) const;
+
+  /// 고른 경로와 반대 종류(지상만 / 비행 포함)의 최선 경로를 찾아 비용을 로그로 남긴다.
+  /// 취소되면 false — 다음 계획에서 다시 잰다.
+  bool logAlternative(
+    const State & start, const State & goal, bool chosen_flies,
+    double chosen_cost, const CostAccumulator & chosen_acc,
     const std::function<bool()> & cancel_checker) const;
 
   // ---- 후처리 --------------------------------------------------------
@@ -179,6 +201,13 @@ private:
   bool publish_switch_plan_ = true;
   double start_relax_radius_ = 0.35;   ///< m — 출발점 주변 INSCRIBED 를 막지 않는 반경
   double goal_tolerance_ = 0.5;        ///< m — 목표 칸이 막혔을 때 대신 쓸 칸을 찾는 반경
+  /// 목표가 바뀐 첫 계획에서 대안(지상만 / 비행 포함) 비용을 한 번 계산해 로그로 남긴다.
+  /// 탐색을 한 번 더 하므로 그 계획만 늦어진다 (alternative_timeout 까지).
+  bool log_alternative_ = true;
+  double alternative_timeout_ = 2.0;
+  bool have_alt_goal_ = false;
+  double alt_goal_x_ = 0.0;
+  double alt_goal_y_ = 0.0;
 
   rclcpp_lifecycle::LifecyclePublisher<drobot_msgs::msg::ModeSwitchPlan>::SharedPtr
     switch_plan_pub_;
