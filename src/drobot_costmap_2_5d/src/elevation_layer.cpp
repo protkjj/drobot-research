@@ -44,6 +44,22 @@ T getParam(
 }  // namespace
 
 
+bool heightMayBeTruncated(
+  double h, bool hit_by_scan, bool from_prior, double fov_top,
+  double confident_max, double margin)
+{
+  if (!hit_by_scan || h <= confident_max) {return false;}
+  if (from_prior) {return false;}
+  return h >= fov_top - margin;
+}
+
+double fovTopZ(
+  double r20, double r21, double r22, double tz,
+  double sx, double sy, double tan_half_vfov)
+{
+  return r20 * sx + r21 * sy + r22 * (sx * tan_half_vfov) + tz;
+}
+
 double maxJointDeviation(
   const std::vector<std::string> & names, const std::vector<double> & positions,
   const std::vector<std::string> & want_names, const std::vector<double> & want_positions)
@@ -85,6 +101,13 @@ void ElevationLayer::onInitialize()
   ceiling_height_ = getParam(node, p + "ceiling_height", ceiling_height_);
   confident_flyover_max_ =
     getParam(node, p + "height_thresholds.confident_flyover_max", confident_flyover_max_);
+  {
+    // 카메라 수직 시야 (도, 전체 각). 0 이면 끔 — heightMayBeTruncated 주석
+    const double vfov_deg = getParam(node, p + "camera_vertical_fov", 0.0);
+    tan_half_vfov_ = vfov_deg > 0.0 ? std::tan(vfov_deg * M_PI / 360.0) : 0.0;
+    fov_top_margin_ =
+      getParam(node, p + "height_thresholds.confident_fov_margin", fov_top_margin_);
+  }
 
   // traversability
   max_slope_deg_ = getParam(node, p + "traversability.max_slope_angle", max_slope_deg_);
@@ -255,6 +278,7 @@ void ElevationLayer::loadPriorMap(const std::string & path)
       // 정답 높이는 카메라 측정보다 믿을 만하다. has_cloud 를 세워
       // classify() 와 병합 규칙이 '높이를 아는 칸'으로 다루게 한다.
       cells_[ci].has_cloud = true;
+      cells_[ci].from_prior = true;
       ++seeded;
     }
     ++rows;
@@ -333,7 +357,9 @@ void ElevationLayer::updateOrigin(double new_origin_x, double new_origin_y)
   }
 
   // 전체를 미관측으로 리셋한 뒤, 겹치는 부분만 새 위치에 되돌려 놓는다.
-  for (auto & c : cells_) {c.clear();}
+  for (auto & c : cells_) {
+    c.clear();
+  }
 
   if (ov_w > 0 && ov_h > 0) {
     const int start_x = ll_x - cell_ox;
@@ -437,6 +463,10 @@ void ElevationLayer::pointCloudCallback(sensor_msgs::msg::PointCloud2::ConstShar
     const size_t ci = cellIndex(mx, my);
     cells_[ci].add(z);
     cells_[ci].has_cloud = true;
+    if (tan_half_vfov_ > 0.0) {
+      const auto top = static_cast<float>(fovTopZ(r20, r21, r22, t.z, sx, sy, tan_half_vfov_));
+      if (top > cells_[ci].fov_top) {cells_[ci].fov_top = top;}
+    }
 
     if (!any) {
       lo_x = hi_x = x;
@@ -690,7 +720,12 @@ unsigned char ElevationLayer::classify(unsigned int mx, unsigned int my) const
   // 낮게 측정된다. LiDAR 가 같은 칸에서 반사를 받았는데 측정 높이가 확신
   // 구간을 넘으면 과소추정일 수 있으므로 flyover 로 내리지 않는다.
   const auto flyover_or_block = [&]() -> unsigned char {
-      if (c.hit_by_scan && h > confident_flyover_max_) {return cost_impassable_;}
+      if (heightMayBeTruncated(
+          h, c.hit_by_scan, c.from_prior, c.fov_top, confident_flyover_max_,
+          fov_top_margin_))
+      {
+        return cost_impassable_;
+      }
       return cost_flyover_;
     };
 

@@ -76,6 +76,15 @@ struct ElevationCell
   /// 이 플래그로만 남긴다.
   bool hit_by_scan = false;
 
+  /// 높이가 prior map(정답 지도)에서 왔는가. 카메라 추정이 아니므로 '시야에서 잘려 낮게 쟀을'
+  /// 걱정이 없다 (heightMayBeTruncated).
+  bool from_prior = false;
+
+  /// 카메라가 이 칸에서 볼 수 있었던 가장 높은 높이 (m, 전역 z) — 관측마다 최대값.
+  /// 점마다 '같은 깊이 · 같은 이미지 열에서 화면 위쪽 끝' 의 높이를 잰다 (fovTopZ).
+  /// 잰 높이가 이보다 충분히 낮으면 물체 윗면이 시야 안에 있었다는 뜻이다.
+  float fov_top = -1.0e9f;
+
   void add(float z)
   {
     if (!observed) {
@@ -109,6 +118,29 @@ struct ElevationCell
 ///
 /// ElevationLayer 가 '팔이 로버 자세인가' 를 판단하는 데 쓴다 (rover_pose.* 파라미터).
 /// names/positions 는 sensor_msgs/JointState 그대로, want_* 는 기준 관절과 각도.
+/// 카메라가 잰 높이 h 가 수직 시야 위쪽에서 잘린 과소추정일 수 있나 — 그렇다면 그 칸을
+/// flyover 로 내리지 않고 LETHAL 로 둔다 (ElevationLayer::classify).
+///
+/// 가까운 큰 물체는 윗부분이 화면 밖으로 나가 실제보다 낮게 재진다. 그래서 LiDAR 가 단단한
+/// 반사를 준 칸(hit_by_scan)에서 h 가 confident_max 를 넘으면 벽일 수 있다고 봤다.
+/// 2026-11-29 hard_corridor: 이 규칙이 0.75 m 상자의 앞면 칸(LiDAR 는 늘 앞면만 맞는다)을
+/// 문 폭 전체에 걸쳐 254 로 만들어, 비행으로도 못 넘는 벽 한 줄이 생겼다. 그 칸의 높이는
+/// prior map 의 정답이었고, 카메라로도 1.2 m 밖에서 윗면이 화면 안(~0.95 m 까지)에 있었다.
+/// 그래서 다음 경우에는 잘렸다고 보지 않는다:
+///   - 높이가 prior map 에서 왔다 (from_prior)
+///   - 잰 높이가 시야 위쪽 끝(fov_top)보다 margin 이상 낮다 — 윗면을 본 것이다
+/// 3 m 벽은 늘 시야 끝에 닿으므로 지금처럼 LETHAL 로 남는다.
+bool heightMayBeTruncated(
+  double h, bool hit_by_scan, bool from_prior, double fov_top,
+  double confident_max, double margin);
+
+/// 카메라 점 (sx, sy, sz)(센서 프레임: x 전방 · y 왼쪽 · z 위, gz rgbd 점군)과 같은 깊이 ·
+/// 같은 이미지 열에서 화면 위쪽 끝에 있는 점의 전역 z. r2* 는 센서→전역 회전행렬의 셋째 행,
+/// tz 는 센서 원점의 전역 z, tan_half_vfov 는 수직 시야 반각의 tan.
+double fovTopZ(
+  double r20, double r21, double r22, double tz,
+  double sx, double sy, double tan_half_vfov);
+
 double maxJointDeviation(
   const std::vector<std::string> & names, const std::vector<double> & positions,
   const std::vector<std::string> & want_names, const std::vector<double> & want_positions);
@@ -223,6 +255,10 @@ private:
   /// 이 값보다 높으면 과소추정일 수 있으므로 flyover 로 내리지 않는다.
   /// (진짜 넘을 수 있는 낮은 장애물은 이 값 아래라 영향이 없다.)
   double confident_flyover_max_ = 0.6;
+  /// 카메라 수직 시야 반각의 tan. 0 이면 fov_top 을 기록하지 않는다 (예전 규칙 그대로).
+  double tan_half_vfov_ = 0.0;
+  /// 잰 높이가 시야 위쪽 끝보다 이만큼은 낮아야 윗면을 봤다고 믿는다 (m).
+  double fov_top_margin_ = 0.10;
 
   // traversability
   double max_slope_deg_ = 15.0;

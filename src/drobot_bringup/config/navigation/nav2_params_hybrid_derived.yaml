@@ -263,6 +263,9 @@ local_costmap:
           # 낮게 측정된다. LiDAR 가 단단한 반사를 준 칸에서 측정 높이가 이 값을
           # 넘으면 과소추정으로 보고 flyover 로 내리지 않는다 (벽 보호).
           confident_flyover_max: 0.6
+          # 단, 잰 높이가 그때 화면 위쪽 끝보다 이만큼 낮으면 윗면을 본 것이라 믿는다 (camera_vertical_fov).
+          # prior map 높이는 정답이라 이 규칙에서 뺀다. 2026-11-29 hard_corridor: 0.75 m 상자 앞면이 벽이 되던 것
+          confident_fov_margin: 0.10
         ceiling_height: 2.5            # ← SSOT: robot_physical.yaml
         robot_height: 0.25             # ← SSOT: robot_physical.yaml (플래너 energy_model.robot.height)
         min_flight_clearance: 0.2      # ← SSOT: robot_physical.yaml (플래너 energy_model.min_flight_clearance)
@@ -342,6 +345,7 @@ local_costmap:
         use_pointcloud: true
         use_laserscan: true
         depth_topic: "/camera/depth/points"
+        camera_vertical_fov: 46.8      # 도 — gz rgbd 640x480, hfov 60° (gazebo.xacro). 0 이면 시야 끝 기록 끔
         scan_topic: "/scan"
         min_obstacle_height: -0.5
         max_obstacle_height: 3.0
@@ -452,6 +456,9 @@ global_costmap:
           # 낮게 측정된다. LiDAR 가 단단한 반사를 준 칸에서 측정 높이가 이 값을
           # 넘으면 과소추정으로 보고 flyover 로 내리지 않는다 (벽 보호).
           confident_flyover_max: 0.6
+          # 단, 잰 높이가 그때 화면 위쪽 끝보다 이만큼 낮으면 윗면을 본 것이라 믿는다 (camera_vertical_fov).
+          # prior map 높이는 정답이라 이 규칙에서 뺀다. 2026-11-29 hard_corridor: 0.75 m 상자 앞면이 벽이 되던 것
+          confident_fov_margin: 0.10
         ceiling_height: 2.5            # ← SSOT: robot_physical.yaml
         robot_height: 0.25             # ← SSOT: robot_physical.yaml (플래너 energy_model.robot.height)
         min_flight_clearance: 0.2      # ← SSOT: robot_physical.yaml (플래너 energy_model.min_flight_clearance)
@@ -520,6 +527,7 @@ global_costmap:
         use_pointcloud: true
         use_laserscan: true
         depth_topic: "/camera/depth/points"
+        camera_vertical_fov: 46.8      # 도 — gz rgbd 640x480, hfov 60° (gazebo.xacro). 0 이면 시야 끝 기록 끔
         scan_topic: "/scan"
         min_obstacle_height: -0.5
         max_obstacle_height: 3.0

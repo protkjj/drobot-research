@@ -55,6 +55,8 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_rover_pose test/test_rover_pose.cpp)
   target_link_libraries(test_rover_pose elevation_costmap_layer)
+  ament_add_gtest(test_fov_truncation test/test_fov_truncation.cpp)
+  target_link_libraries(test_fov_truncation elevation_costmap_layer)
 endif()
 
 install(TARGETS elevation_costmap_layer
