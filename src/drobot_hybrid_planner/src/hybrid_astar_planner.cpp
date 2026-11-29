@@ -10,6 +10,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <queue>
 #include <string>
@@ -204,6 +207,8 @@ void HybridAStarPlanner::configure(
   goal_tolerance_ = getD(node, p + "goal_tolerance", goal_tolerance_);
   log_alternative_ = getB(node, p + "log_alternative", log_alternative_);
   alternative_timeout_ = getD(node, p + "alternative_timeout", alternative_timeout_);
+  failure_dump_dir_ = getS(node, p + "failure_dump_dir", failure_dump_dir_);
+  failure_dump_max_ = getI(node, p + "failure_dump_max", failure_dump_max_);
   hold_during_flight_ = getB(node, p + "hold_during_flight", hold_during_flight_);
   if (hold_during_flight_) {
     flight_watcher_ = std::make_unique<drobot_nav2_plugins::FlightModeWatcher>(
@@ -450,6 +455,11 @@ HybridAStarPlanner::SearchResult HybridAStarPlanner::search(
   std::vector<ProblemSpec::Edge> edges;
   edges.reserve(16);
 
+  const unsigned int size_x = costmap_->getSizeInCellsX();
+  if (!failure_dump_dir_.empty() && mode == SearchMode::Any) {
+    result.reached.assign(static_cast<size_t>(size_x) * costmap_->getSizeInCellsY(), 0);
+  }
+
   while (!open.empty()) {
     // 타임아웃/취소 확인은 매 반복이 아니라 주기적으로 (호출 자체도 비용)
     if ((result.n_expanded & 0x3FF) == 0) {
@@ -480,6 +490,10 @@ HybridAStarPlanner::SearchResult HybridAStarPlanner::search(
       best = top.s.flown;
     }
     ++result.n_expanded;
+    if (!result.reached.empty()) {
+      result.reached[static_cast<size_t>(top.s.my) * size_x + top.s.mx] |=
+        top.s.mode == AIR ? 2 : 1;
+    }
 
     if (top.s == goal && (!need_fly || top.flew)) {
       // 경로 복원
@@ -528,6 +542,99 @@ HybridAStarPlanner::SearchResult HybridAStarPlanner::search(
 // ---------------------------------------------------------------------------
 // 후처리
 // ---------------------------------------------------------------------------
+void HybridAStarPlanner::dumpFailure(
+  const State & start, const State & goal, const SearchResult & r)
+{
+  if (failure_dump_dir_.empty() || r.reached.empty() || failure_dumps_ >= failure_dump_max_) {
+    return;
+  }
+  ++failure_dumps_;
+  std::error_code ec;
+  std::filesystem::create_directories(failure_dump_dir_, ec);
+  char stamp[32];
+  const std::time_t now = std::time(nullptr);
+  std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", std::localtime(&now));
+  const std::string path = failure_dump_dir_ + "/planfail_" + stamp + "_" +
+    std::to_string(failure_dumps_) + ".bin";
+  std::ofstream f(path, std::ios::binary);
+  if (!f) {
+    RCLCPP_WARN(logger_, "해 없음 덤프를 쓸 수 없다: %s", path.c_str());
+    return;
+  }
+
+  const unsigned int w = costmap_->getSizeInCellsX(), h = costmap_->getSizeInCellsY();
+  const size_t n = static_cast<size_t>(w) * h;
+  std::vector<std::pair<std::string, nav2_costmap_2d::Costmap2D *>> layers;
+  for (const auto & layer : *costmap_ros_->getLayeredCostmap()->getPlugins()) {
+    auto grid = std::dynamic_pointer_cast<nav2_costmap_2d::CostmapLayer>(layer);
+    if (grid && grid->getSizeInCellsX() == w && grid->getSizeInCellsY() == h) {
+      layers.emplace_back(layer->getName(), grid.get());
+    }
+  }
+  const auto & levels = spec_->airLevels();
+  f << "DROBOT_PLANFAIL 1\n"
+    << "size " << w << " " << h << " " << costmap_->getResolution() << " "
+    << costmap_->getOriginX() << " " << costmap_->getOriginY() << "\n"
+    << "start " << start.mx << " " << start.my << " goal " << goal.mx << " " << goal.my << "\n"
+    << "expanded " << r.n_expanded << "\n"
+    << "clearance " << spec_params_.min_ground_clearance << " "
+    << spec_params_.min_takeoff_clearance << " " << spec_params_.min_landing_clearance << "\n"
+    << "levels " << levels.size();
+  for (double v : levels) {
+    f << " " << v;
+  }
+  f << "\nlayers " << layers.size();
+  for (const auto & l : layers) {
+    f << " " << l.first;
+  }
+  f << "\nDATA\n";
+
+  // 칸 순서는 costmap 과 같다 (my * w + mx)
+  f.write(reinterpret_cast<const char *>(costmap_->getCharMap()), static_cast<std::streamsize>(n));
+  for (const auto & l : layers) {
+    f.write(reinterpret_cast<const char *>(l.second->getCharMap()),
+        static_cast<std::streamsize>(n));
+  }
+  std::vector<float> fv(n);
+  std::vector<uint8_t> bv(n);
+  const auto put_f = [&](auto fn) {
+      for (unsigned int my = 0; my < h; ++my) {
+        for (unsigned int mx = 0; mx < w; ++mx) {
+          fv[my * w + mx] = static_cast<float>(fn(mx, my));
+        }
+      }
+      f.write(reinterpret_cast<const char *>(fv.data()), static_cast<std::streamsize>(n * 4));
+    };
+  const auto put_b = [&](auto fn) {
+      for (unsigned int my = 0; my < h; ++my) {
+        for (unsigned int mx = 0; mx < w; ++mx) {
+          bv[my * w + mx] = fn(mx, my);
+        }
+      }
+      f.write(reinterpret_cast<const char *>(bv.data()), static_cast<std::streamsize>(n));
+    };
+  put_f([&](unsigned int x, unsigned int y) {return spec_->terrain(x, y);});
+  put_f([&](unsigned int x, unsigned int y) {return spec_->airTerrain(x, y);});
+  put_f([&](unsigned int x, unsigned int y) {return std::min(spec_->clearance(x, y), 1e3);});
+  put_b(
+    [&](unsigned int x, unsigned int y) -> uint8_t {
+      return (spec_->groundOk(x, y) ? 1 : 0) | (spec_->landingOk(x, y) ? 2 : 0) |
+             (spec_->takeoffOk(x, y) ? 4 : 0);
+    });
+  put_b(
+    [&](unsigned int x, unsigned int y) -> uint8_t {
+      uint8_t bits = 0;
+      for (size_t lv = 0; lv < levels.size() && lv < 8; ++lv) {
+        if (spec_->airOkAt(x, y, static_cast<uint8_t>(lv))) {bits |= 1u << lv;}
+      }
+      return bits;
+    });
+  f.write(reinterpret_cast<const char *>(r.reached.data()), static_cast<std::streamsize>(n));
+  RCLCPP_WARN(
+    logger_, "해 없음 순간의 지도·탐색 범위를 남겼다: %s (tools/plan_failure_view.py 로 본다)",
+    path.c_str());
+}
+
 std::vector<Waypoint> HybridAStarPlanner::toWaypoints(const std::vector<State> & path) const
 {
   std::vector<Waypoint> out;
@@ -915,6 +1022,7 @@ nav_msgs::msg::Path HybridAStarPlanner::createPlan(
         logger_, "경로를 찾지 못했다 (%s, %zu 노드 확장, 고도 후보 %s)",
         r.timed_out ? "타임아웃" : "해 없음", r.n_expanded,
         levelsText(spec_->airLevels()).c_str());
+      if (!r.timed_out) {dumpFailure(s_start, s_goal, r);}
     }
     return empty;
   }

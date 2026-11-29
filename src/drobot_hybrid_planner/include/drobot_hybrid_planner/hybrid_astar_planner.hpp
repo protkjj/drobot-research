@@ -131,6 +131,8 @@ private:
     size_t n_expanded = 0;
     bool timed_out = false;
     bool canceled = false;   ///< BT 가 취소했다 — '해 없음' 이 아니다
+    /// failure_dump_dir 이 있을 때만 채운다: 칸(my * w + mx)마다 펼친 모드 (1 지상, 2 공중)
+    std::vector<uint8_t> reached;
   };
 
   /// 탐색이 받아들이는 경로의 종류.
@@ -157,6 +159,10 @@ private:
     const State & start, const State & goal, bool chosen_flies,
     double chosen_cost, const CostAccumulator & chosen_acc,
     const std::function<bool()> & cancel_checker) const;
+
+  /// '해 없음' 순간의 지도와 탐색이 닿은 칸을 failure_dump_dir 에 파일 하나로 남긴다.
+  /// 읽는 쪽: tools/plan_failure_view.py (형식도 거기 적혀 있다).
+  void dumpFailure(const State & start, const State & goal, const SearchResult & r);
 
   // ---- 후처리 --------------------------------------------------------
   /// 격자 경로를 실좌표 경로로 변환
@@ -220,6 +226,12 @@ private:
   bool log_alternative_ = true;
   double alternative_timeout_ = 2.0;
   bool have_alt_goal_ = false;
+  /// '해 없음' 이면 그 순간의 지도·탐색 범위를 여기에 남긴다 (dumpFailure). 빈 값이면 끔.
+  /// 2026-11-29 hard_corridor: 두 번째 문 앞에서 24 만 노드를 다 펼치고 '해 없음' 이 두 번
+  /// 났는데, 다음 계획은 같은 자리에서 바로 나왔다. 무엇이 길을 막았는지 로그로는 알 수 없었다.
+  std::string failure_dump_dir_;
+  int failure_dump_max_ = 20;   ///< 한 번 띄울 때 최대 몇 개까지 남기나 (디스크 보호)
+  int failure_dumps_ = 0;
 
   /// 비행 구간(/mode_state 가 TAKING_OFF·FLYING·LANDING)에는 새로 계획하지 않고 지난 경로를
   /// 그대로 돌려준다. 2026-11-29 시뮬: 비행 중에 계획이 22 s 동안 나오지 않다가 컨트롤러가

@@ -585,6 +585,7 @@ planner_server:
       # 전체 파라미터 설명: drobot_hybrid_planner/config/hybrid_astar_params.yaml
       timeout: 2.0
       max_expansions: 2000000
+      failure_dump_dir: "dumps/planfail" # 해 없음 순간의 지도·탐색 범위를 남긴다 (실행 위치 기준). 보기: tools/plan_failure_view.py
       flight_clearance: 0.8            # ← SSOT: robot_physical.yaml
       max_flight_segment: 5.0          # ← SSOT: robot_physical.yaml (max_flight_distance)
       flight_segment_margin: 0.10      # 계획은 5.0 - 0.10 = 4.9 m 까지 — 이륙 정지 위치 오차 여유 (2026-11-29)

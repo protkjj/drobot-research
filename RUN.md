@@ -604,6 +604,19 @@ python3 /app/tools/costmap_probe.py --mode elevation --x0 2.12 --y0 1.5 --x1 2.1
 
 `elevation_grid` 는 cost 가 아니라 **높이**다 (`--mode elevation`).
 
+**플래너가 '해 없음' 을 낼 때** (2026-11-29) — 플래너가 그 순간의 master·레이어별 cost,
+높이, 지상·이륙·착륙 가능 칸, 탐색이 닿은 칸을 `dumps/planfail/planfail_*.bin` 에 남긴다
+(`failure_dump_dir`, 실행한 위치 기준 — 저장소 루트에서 띄울 것. 한 번 띄울 때 최대 20 개).
+로그에 `해 없음 순간의 지도·탐색 범위를 남겼다: …` 가 찍히면:
+
+```bash
+python3 tools/plan_failure_view.py dumps/planfail/planfail_<시각>_1.bin --around 11.6 9.3 --radius 2
+```
+
+탐색이 닿은 영역(파랑 지상 · 주황 공중) 바로 바깥의 막힌 칸(빨강)이 왜 막혔는지
+(어느 레이어의 253·254 인지, 여유 부족인지) 개수로 찍고 같은 이름의 `.png` 를 남긴다.
+타임아웃·취소는 남기지 않는다 — 막힌 게 아니라 시간이 모자란 것이다.
+
 ---
 
 ## 4-8. 시뮬을 두 개 띄우면 시간이 거꾸로 간다

@@ -20,6 +20,8 @@ planner_server:
       # 최대 맵(24x16m, 격자 10cm)에서도 1.00초에 완료했다.
       timeout: 2.0                     # seconds
       max_expansions: 2000000          # 타임아웃 백스톱 (상태수 상한)
+      failure_dump_dir: ""             # 해 없음이면 그 순간 지도·탐색 범위를 여기에 (빈 값 = 끔). 보기: tools/plan_failure_view.py
+      failure_dump_max: 20             # 한 번 띄울 때 최대 덤프 수
 
       # ===== 이동 방식 (modal) =====
       # 장애물을 만났을 때 '어떻게 넘어가느냐'로 나뉜다.
