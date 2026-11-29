@@ -922,6 +922,38 @@ TEST_F(LayerHeightTest, PruneKeepsLevelsTallObstaclesNeed)
   EXPECT_NEAR(pruned.levelZ(0), 0.80, 1e-9) << "바닥 위 기본 고도는 남는다";
 }
 
+TEST_F(LayerHeightTest, WallAdjacentPhantomHeightMakesNoLevel)
+{
+  // 2026-11-26 narrow1: 벽 앞 바닥 칸(253)에 벽 점이 쌓여 0.90 m 로 기록됐다.
+  // 그 높이로 1.70 m 후보가 생겨 계획이 시간 초과였다.
+  setWallHeight(0.50);
+  const unsigned int mx = kWallX - 2;
+  for (unsigned int my = 0; my < kNy; ++my) {
+    height_->setCost(mx, my, 90);
+    master_->setCost(mx, my, nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE);
+  }
+  const ProblemSpec spec = makeHeightSpec(0.10, true);
+  ASSERT_EQ(spec.airLevels().size(), 1u) << "0.8 m 하나 — 벽 옆 가짜 높이로 1.7 m 를 만들지 않는다";
+  EXPECT_NEAR(spec.levelZ(0), 0.80, 1e-9);
+  // 높이는 그대로라 그 칸 위를 0.8 m 로 날지는 않는다 (피해 간다)
+  EXPECT_EQ(lowestUsableLevel(spec, mx, kMidY), -1);
+}
+
+TEST_F(LayerHeightTest, SameHeightInFreeCellStillMakesLevel)
+{
+  // 대조군 — 같은 0.90 m 라도 충돌 칸이 아니면(진짜 장애물) 후보를 만든다
+  setWallHeight(0.50);
+  const unsigned int mx = kWallX - 2;
+  for (unsigned int my = 0; my < kNy; ++my) {
+    height_->setCost(mx, my, 90);
+  }
+  const ProblemSpec spec = makeHeightSpec(0.10, true);
+  ASSERT_EQ(spec.airLevels().size(), 2u);
+  const int lv = lowestUsableLevel(spec, mx, kMidY);
+  ASSERT_GE(lv, 0);
+  EXPECT_NEAR(spec.levelZ(static_cast<uint8_t>(lv)), 1.70, 1e-9);
+}
+
 int main(int argc, char ** argv)
 {
   ::testing::InitGoogleTest(&argc, argv);

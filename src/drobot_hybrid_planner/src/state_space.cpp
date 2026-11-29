@@ -384,6 +384,13 @@ void ProblemSpec::buildAirLevels()
   const unsigned int ny = costmap_->getSizeInCellsY();
   for (unsigned int my = 0; my < ny; ++my) {
     for (unsigned int mx = 0; mx < nx; ++mx) {
+      // 충돌 칸(254·253)의 높이로는 후보를 만들지 않는다. 2026-11-26
+      //   벽면이 칸 경계에 있으면 카메라가 본 벽 점이 벽 앞 바닥 칸에 쌓여, 그 칸(253)이
+      //   0.84~0.95 m 로 기록됐다. 그 높이로 1.70 m 후보가 생겨 비행 상태가 두 배가 됐고
+      //   narrow1 + derived 계획이 매번 시간 초과였다. 이 칸은 주행 금지이고 비행도
+      //   airOkAt 이 높이 + 최소 여유를 그대로 요구하므로, 후보만 안 만들 뿐 피해 간다.
+      //   진짜 장애물의 안쪽 칸(200)은 충돌 칸이 아니라 후보가 그대로 생긴다.
+      if (terrain_->collides(mx, my)) {continue;}
       double h = terrain_->heightAt(mx, my);
       if (step > 0.0) {h = std::ceil(h / step - 1e-9) * step;}
       if (h + min_clr > z_max_ + 1e-9) {continue;}      // 어떤 고도로도 못 넘는 높이
