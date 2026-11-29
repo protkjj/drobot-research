@@ -86,6 +86,8 @@ GOALS = {
     "scn_mixed":        (19.0, 3.0),
     "scn_loop":         (16.0, 1.5),
     "scn_tall":         (19.0, 3.0),
+    "scn_detour":       (19.0, 2.0),
+    "scn_mixed_wide":   (19.0, 5.0),
 }
 
 LATCHED = QoSProfile(depth=1,

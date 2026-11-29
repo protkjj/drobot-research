@@ -1,5 +1,5 @@
 <?xml version="1.0" ?>
-<!-- 복도가 막혀 한 바퀴(약 73 m) 돌아야 하는 층
+<!-- 복도가 막혀 한 바퀴(약 69 m) 돌아야 하는 층
      benchmark/four_planner_lab/make_worlds.py 가 만든 파일이다. 손으로 고치지 말고
      scenario_defs.py 를 고친 뒤 다시 만들 것. -->
 <sdf version="1.9">

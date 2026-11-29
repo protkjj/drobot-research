@@ -38,7 +38,8 @@ worlds:
   base_map_h0.5_narrow1: {x: 2.0, y: 1.0, goal_x: 2.0, goal_y: 10.0}
 
   # 상황별 맵 (benchmark/four_planner_lab/make_worlds.py 로 생성, 정의는 scenario_defs.py)
-  # 로버 only · 드론 only · 최단거리 하이브리드 각각에 대해 제안 방식이 갈리는 상황 6개.
+  # 로버 only · 드론 only · 최단거리 하이브리드 각각에 대해 제안 방식이 갈리는 상황들.
+  # 본실험은 scn_short_detour · scn_mixed 대신 scn_detour · scn_mixed_wide 를 쓴다 (scenario_defs.MAIN_SET).
   # 좌표는 scenario_defs.py 와 같아야 한다 — make_worlds.py 가 넣을 줄을 찍어 준다.
   scn_open:           {x: 1.0, y: 3.0, goal_x: 19.0, goal_y: 3.0}
   scn_short_detour:   {x: 1.0, y: 3.0, goal_x: 19.0, goal_y: 3.0}
@@ -46,6 +47,8 @@ worlds:
   scn_mixed:          {x: 1.0, y: 3.0, goal_x: 19.0, goal_y: 3.0}
   scn_loop:           {x: 11.0, y: 1.5, goal_x: 16.0, goal_y: 1.5}
   scn_tall:           {x: 1.0, y: 3.0, goal_x: 19.0, goal_y: 3.0}
+  scn_detour:         {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
+  scn_mixed_wide:     {x: 1.0, y: 5.0, goal_x: 19.0, goal_y: 5.0}
 
 # world 목록에 없는 맵은 이 좌표 사용
 default: {x: 0.0, y: 1.5}

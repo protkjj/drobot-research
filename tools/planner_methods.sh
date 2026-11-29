@@ -23,7 +23,7 @@
 #     모든 월드에 쓴다 (아직 등록하지 않은 맵을 하나 시험할 때).
 #
 # 사용 (빌드 후, 컨테이너 안 저장소 루트에서. 시뮬이 떠 있지 않을 때)
-#     tools/planner_methods.sh                                   # scn_* 여섯 맵 x 다섯 방식, estimated_v1
+#     tools/planner_methods.sh                                   # 본실험 여섯 맵 x 네 방식, estimated_v1
 #     WORLDS="scn_blocked scn_mixed" METHODS="proposed rover_only" tools/planner_methods.sh
 #     SET=estimated_v0 tools/planner_methods.sh
 #     TIMEOUT=10 tools/planner_methods.sh                        # 플래너 제한 시간 (기본: nav2 yaml 값)
@@ -32,7 +32,8 @@
 # 출력: 표준출력(표) + dumps/methods_<시각>.tsv · .json
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-WORLDS=${WORLDS:-"scn_open scn_short_detour scn_blocked scn_mixed scn_loop scn_tall"}
+# 기본은 본실험 여섯 맵 (benchmark/four_planner_lab/scenario_defs.py 의 MAIN_SET)
+WORLDS=${WORLDS:-"scn_open scn_detour scn_blocked scn_mixed_wide scn_loop scn_tall"}
 METHODS=${METHODS:-"rover_only drone_only shortest_hybrid proposed"}
 SET=${SET:-estimated_v1}
 DOMAIN=${DOMAIN:-89}

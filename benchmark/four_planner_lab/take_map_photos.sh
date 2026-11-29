@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 상황별 맵을 Gazebo 안의 내려다보는 카메라로 찍는다 (화면 없이).
-#   benchmark/four_planner_lab/take_map_photos.sh [출력 폴더]          # 여섯 맵 모두, 기본 documents/reports/map_photos
+#   benchmark/four_planner_lab/take_map_photos.sh [출력 폴더]          # scn_* 맵 모두, 기본 documents/reports/map_photos
 #   benchmark/four_planner_lab/take_map_photos.sh <출력 폴더> <world:x:y:z:pitch:가로px:세로px> ...
 # 월드 파일은 건드리지 않는다 — 떠 있는 시뮬에 카메라 모델을 하나 스폰해 한 장 받고 끈다.
 # 카메라는 (x, y, z) 에서 +y 쪽을 pitch(rad) 만큼 내려다본다. 맵을 고치면 다시 찍을 것.
@@ -9,7 +9,8 @@ M="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="${1:-$M/documents/reports/map_photos}"; [ $# -gt 0 ] && shift
 [ $# -eq 0 ] && set -- scn_open:10:-1.5:18.5:1.332:1920:800 scn_short_detour:10:-1.5:18.5:1.332:1920:800 \
   scn_blocked:10:-1.5:18.5:1.332:1920:800 scn_mixed:10:-1.5:18.5:1.332:1920:800 \
-  scn_tall:10:-1.5:18.5:1.332:1920:800 scn_loop:13.5:3.0:24:1.346:1920:1300
+  scn_tall:10:-1.5:18.5:1.332:1920:800 scn_loop:13.5:3.0:24:1.346:1920:1300 \
+  scn_detour:10:0.5:18.5:1.332:1920:1200 scn_mixed_wide:10:0.5:18.5:1.332:1920:1200
 mkdir -p "$OUT"
 
 for spec in "$@"; do
