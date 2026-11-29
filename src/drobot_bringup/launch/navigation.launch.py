@@ -42,6 +42,32 @@ def with_render_engine(world_file, engine):
     return path
 
 
+def _spawn_for(bringup_pkg, world, context):
+    """(spawn_x, spawn_y, spawn_yaw 문자열, goal_x, goal_y) — spawn_positions.yaml 과 인자에서."""
+    import math
+    import yaml
+    sx, sy, gx, gy = 2.0, 1.0, 2.0, 10.0     # 이 파일에 없는 월드는 예전 고정값
+    path = os.path.join(bringup_pkg, 'config', 'spawn_positions.yaml')
+    try:
+        with open(path) as f:
+            entry = (yaml.safe_load(f) or {}).get('worlds', {}).get(world)
+    except OSError:
+        entry = None
+    if entry is not None:
+        sx, sy = float(entry['x']), float(entry['y'])
+        gx, gy = float(entry.get('goal_x', sx)), float(entry.get('goal_y', sy))
+    else:
+        print(f'[WARN] spawn_positions.yaml 에 {world} 가 없다 — (2.0, 1.0) -> (2.0, 10.0) 을 쓴다')
+    cfg = context.launch_configurations
+    sx = float(cfg.get('spawn_x') or sx)
+    sy = float(cfg.get('spawn_y') or sy)
+    gx = float(cfg.get('goal_x') or gx)
+    gy = float(cfg.get('goal_y') or gy)
+    yaw = math.atan2(gy - sy, gx - sx) if (gx, gy) != (sx, sy) else 0.0
+    print(f'[INFO] 출발 ({sx:.2f}, {sy:.2f}) 방향 {math.degrees(yaw):.0f}° -> 목표 ({gx:.2f}, {gy:.2f})')
+    return f'{sx}', f'{sy}', f'{yaw:.4f}', gx, gy
+
+
 def launch_setup(context):
     bringup_pkg = get_package_share_directory('drobot_bringup')
     desc_pkg = get_package_share_directory('drobot_description')
@@ -49,11 +75,10 @@ def launch_setup(context):
 
     use_sim_time = LaunchConfiguration('use_sim_time')
     world = context.launch_configurations.get('world', 'empty')
-    # 테스트 맵 start 좌표와 일치 (test_maps.py: start=(2.0, 1.0))
-    # yaw=π/2: 로봇 정면이 +y_world (목표 방향). LiDAR 마운트 정상화 후 재시도.
-    # (이전엔 lidar rpy 180°가 SLAM 통해 yaw 강제 보정시켰을 가능성)
-    spawn_x, spawn_y, spawn_yaw = '2.0', '1.0', '1.5708'
-    goal_x, goal_y = 2.0, 10.0
+    # 출발·목표 — config/spawn_positions.yaml 의 월드 항목 (2026-11-29). 예전에는 어떤 월드든
+    # (2.0, 1.0) -> (2.0, 10.0) 고정이라 벤치마크 맵에서는 엉뚱한 자리였다 (REQUIREMENTS_TRACE S-9).
+    # 로봇은 목표 쪽을 보고 선다. spawn_x·spawn_y·goal_x·goal_y 인자를 주면 그 값이 이긴다.
+    spawn_x, spawn_y, spawn_yaw, goal_x, goal_y = _spawn_for(bringup_pkg, world, context)
 
     # URDF (from drobot_description)
     # 기본은 mesh — 원본 STL 13개가 실파일로 복구됐다 (2026-10-01 확인).
@@ -556,6 +581,10 @@ def generate_launch_description():
                 '시뮬이 멈출 때 원인을 보려면 필요하다. 평소엔 로그가 길어져 꺼둔다.'
             ),
         ),
+        DeclareLaunchArgument('spawn_x', default_value='', description='출발 x (비우면 spawn_positions.yaml)'),
+        DeclareLaunchArgument('spawn_y', default_value='', description='출발 y (비우면 spawn_positions.yaml)'),
+        DeclareLaunchArgument('goal_x', default_value='', description='목표 표시 x (비우면 spawn_positions.yaml)'),
+        DeclareLaunchArgument('goal_y', default_value='', description='목표 표시 y (비우면 spawn_positions.yaml)'),
         DeclareLaunchArgument(
             'slam',
             default_value='true',
