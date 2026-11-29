@@ -211,6 +211,12 @@ bool ProblemSpec::nearestGroundCell(
   return best >= 0;
 }
 
+bool ProblemSpec::takeoffOk(unsigned int mx, unsigned int my) const
+{
+  if (params_.min_takeoff_clearance <= 0.0 || clearance_.empty()) {return true;}
+  return clearance(mx, my) >= params_.min_takeoff_clearance - 1e-6;
+}
+
 bool ProblemSpec::landingOk(unsigned int mx, unsigned int my) const
 {
   if (!groundOk(mx, my)) {return false;}
@@ -548,7 +554,7 @@ void ProblemSpec::neighbors(const State & s, std::vector<Edge> & out) const
     }
     // 2) 이륙 — 어느 고도로 뜰지 여기서 정한다 (hybrid modal 에서만).
     //    3D 에서 고도를 정하는 유일한 순간이다. 이후 비행 구간 내내 고정된다.
-    if (allowFly()) {
+    if (allowFly() && takeoffOk(s.mx, s.my)) {
       for (size_t lv = 0; lv < air_levels_.size(); ++lv) {
         const auto level = static_cast<uint8_t>(lv);
         if (!airOkAt(s.mx, s.my, level)) {continue;}

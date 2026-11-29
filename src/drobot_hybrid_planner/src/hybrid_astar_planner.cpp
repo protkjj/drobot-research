@@ -227,6 +227,7 @@ void HybridAStarPlanner::configure(
   // 경로 여유 — 기본 0 이면 꺼진다 (ProblemSpec::Params 주석 참고). nav2 yaml 에서 켠다.
   spec_params_.min_ground_clearance = getD(node, p + "min_ground_clearance", 0.0);
   spec_params_.min_landing_clearance = getD(node, p + "min_landing_clearance", 0.0);
+  spec_params_.min_takeoff_clearance = getD(node, p + "min_takeoff_clearance", 0.0);
   spec_params_.clearance_weight = getD(node, p + "clearance_weight", 0.0);
   spec_params_.clearance_decay = getD(node, p + "clearance_decay", 2.0);
   spec_params_.clearance_range = getD(node, p + "clearance_range", 1.0);
@@ -340,14 +341,15 @@ void HybridAStarPlanner::configure(
     "HybridAStarPlanner '%s' 설정 완료: modal=%s, timeout=%.2fs, "
     "flight_clearance=%.2fm, z_max=%.2fm, 통과가능 h<=%.2fm, "
     "로버 통과높이<=%.2fm, 비행 1구간<=%.2fm(%u구간), corner_check=%s, 지형=%s, 착륙=%s, 비행=%s, "
-    "여유>=%.2fm(착륙 %.2fm, 비용 %.2f/m, %.1fm 까지), 비행 몸체 반경 %.2fm",
+    "여유>=%.2fm(이륙 %.2fm, 착륙 %.2fm, 비용 %.2f/m, %.1fm 까지), 비행 몸체 반경 %.2fm",
     name_.c_str(), modal_name_.c_str(), timeout_s_, spec_params_.flight_clearance,
     spec_->zMax(), spec_->hLimit(), spec_->roverHLimit(),
     spec_params_.max_flight_distance, spec_->numFlightBins(),
     spec_params_.check_diagonal_corners ? "on" : "off",
     terrain_desc.c_str(), spec_params_.land_only_on_observed ? "관측 칸만" : "어디든",
     spec_params_.fly_only_over_observed ? "관측 칸 위만" : "어디든",
-    spec_params_.min_ground_clearance, spec_params_.min_landing_clearance,
+    spec_params_.min_ground_clearance, spec_params_.min_takeoff_clearance,
+    spec_params_.min_landing_clearance,
     spec_params_.clearance_weight, spec_params_.clearance_range, spec_params_.air_body_radius);
 
   // 설정 충돌 경고 — 벤치마크에서 실제로 문제가 됐던 조합

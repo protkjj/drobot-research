@@ -289,6 +289,10 @@ public:
     /// 중심 0.30 m 만 떨어진 벽·상자 구석에 내려앉아 앞(상자)·뒤(벽)·제자리 회전이 모두
     /// 충돌로 거부되고 목표를 포기했다. 제자리 회전 반경(외접 0.30) + 여유로 잡는다.
     double min_landing_clearance = 0.0;
+    /// 이륙점도 장애물에서 이만큼 (m). 0 이면 주행 기준과 같다. 2026-11-29 hard_corridor:
+    /// 0.75 m 상자에서 중심 0.38 m 인 자리에서 비스듬히 서 이륙해, 변신하는 동안 몸체 모서리가
+    /// 상자에 8.6 cm 까지 다가갔다. 팔이 펼쳐지는 변신을 생각해 착륙과 같은 여유를 둔다.
+    double min_takeoff_clearance = 0.0;
     double clearance_weight = 0.0;       ///< 장애물 바로 옆(min 거리)에서 1 m 당 더하는 비용
     double clearance_decay = 2.0;        ///< 1/m — 비용 = weight·exp(-decay·(거리 - min))
     double clearance_range = 1.0;        ///< m — 이보다 멀면 비용 0
@@ -314,6 +318,8 @@ public:
     unsigned int & ox, unsigned int & oy) const;
   /// 공중에서 이 셀로 내려앉을 수 있는가 — groundOk 에 관측 조건을 더한다
   bool landingOk(unsigned int mx, unsigned int my) const;
+  /// 여기서 이륙해도 되나 — 장애물 거리 조건 (min_takeoff_clearance). 고도 조건은 airOkAt.
+  bool takeoffOk(unsigned int mx, unsigned int my) const;
 
   // ---- 경로 여유 (Params 의 min_ground_clearance 이하 주석 참고) ------------
   /// 지금 지형으로 '가장 가까운 장애물까지 거리' 지도를 다시 만든다.

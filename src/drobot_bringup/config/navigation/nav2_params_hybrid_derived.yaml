@@ -612,6 +612,7 @@ planner_server:
       # 밟고넘기에서는 0.7 m 이하 장애물이 '설 수 있는 곳' 이라 여유를 두지 않는다.
       min_ground_clearance: 0.30       # m — 이보다 가까운 칸은 주행·착륙 불가 (footprint 0.45 m: 내접 0.225 ~ 외접 0.318)
       min_landing_clearance: 0.45      # m — 착륙점은 더 넓게: 제자리 회전 반경(외접 0.30) + 여유. 구석에 내려앉아 못 움직이던 것 (2026-11-29)
+      min_takeoff_clearance: 0.45      # m — 이륙점도 착륙과 같게: 비스듬히 서서 변신하는 동안 몸체 모서리가 상자에 8.6 cm 까지 붙던 것 (2026-11-29 hard_corridor)
       clearance_weight: 1.0            # 장애물 바로 옆에서 1 m 당 더하는 비용 (지상 주행 1 m 가 약 0.8)
       clearance_decay: 2.0             # 1/m — global inflation 의 cost_scaling_factor 와 같은 값
       clearance_range: 1.0             # m — 이보다 멀면 비용 0 (global inflation_radius 와 같은 값)

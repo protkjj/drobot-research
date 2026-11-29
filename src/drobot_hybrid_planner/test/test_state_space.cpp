@@ -665,6 +665,28 @@ TEST_F(ClearanceTest, LandingNeedsMoreRoomThanDriving)
   EXPECT_TRUE(spec.landingOk(kWallX + 10, kMidY)) << "0.50 m 는 착륙 가능";
 }
 
+TEST_F(ClearanceTest, TakeoffNeedsMoreRoomThanDriving)
+{
+  // 2026-11-29 hard_corridor: 상자에서 중심 0.38 m 인 자리에서 이륙해 변신 중 몸체 모서리가
+  // 8.6 cm 까지 다가갔다. 이륙도 0.45 m — 그보다 가까운 칸에서는 공중 상태가 나오지 않는다.
+  ProblemSpec::Params p;
+  p.flight_clearance = 0.8;
+  p.ceiling_height = 2.5;
+  p.modal = Modal::Hybrid;
+  p.min_ground_clearance = 0.30;
+  p.min_takeoff_clearance = 0.45;
+  p.clearance_range = 1.0;
+  const ProblemSpec spec(costmap_.get(), terrain_, &model_, p);
+  EXPECT_TRUE(spec.groundOk(kWallX + 7, kMidY)) << "0.35 m 는 주행 가능";
+  EXPECT_FALSE(spec.takeoffOk(kWallX + 7, kMidY)) << "0.35 m 에서는 이륙하지 않는다";
+  EXPECT_TRUE(spec.takeoffOk(kWallX + 10, kMidY)) << "0.50 m 는 이륙 가능";
+  std::vector<ProblemSpec::Edge> edges;
+  spec.neighbors(State{kWallX + 7, kMidY, GROUND, 0}, edges);
+  for (const auto & e : edges) {
+    EXPECT_NE(e.next.mode, AIR) << "0.35 m 칸에서 공중으로 가는 간선이 있다";
+  }
+}
+
 TEST_F(ClearanceTest, ClimbModalKeepsNoClearanceFromClimbableObstacle)
 {
   // 밟고넘기에서 0.60 m 벽은 올라탈 곳이다. 앞에서 막으면 밟고넘기가 성립하지 않는다.
