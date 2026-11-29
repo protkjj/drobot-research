@@ -13,8 +13,10 @@ namespace drobot_nav2_plugins
 
 bool isHoldState(const std::string & state)
 {
-  // switch_tracker.py 의 상태 이름과 같다
-  return state == "TAKING_OFF" || state == "FLYING" || state == "LANDING";
+  // switch_tracker.py 의 상태 이름과 같다. STOPPING 은 이륙점에 닿아 서는 중 —
+  // 여기서 0 속도를 내야 로봇이 선다 (예전에는 달리면서 변신을 시작했다).
+  return state == "STOPPING" || state == "TAKING_OFF" || state == "FLYING" ||
+         state == "LANDING";
 }
 
 FlightModeWatcher::FlightModeWatcher(

@@ -46,7 +46,7 @@ void ModeAwareController::configure(
   watcher_ = std::make_unique<FlightModeWatcher>(node, topic, stale);
 
   RCLCPP_INFO(
-    logger_, "ModeAwareController '%s': 안쪽 %s, 비행 중(%s 가 TAKING_OFF·FLYING·LANDING)엔 0 속도",
+    logger_, "ModeAwareController '%s': 안쪽 %s, 이륙 정지·비행 중(%s)엔 0 속도",
     name.c_str(), inner_type.c_str(), topic.c_str());
 }
 

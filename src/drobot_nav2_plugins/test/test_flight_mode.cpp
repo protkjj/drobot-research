@@ -18,6 +18,7 @@ using std::chrono::milliseconds;
 
 TEST(FlightMode, HoldStates)
 {
+  EXPECT_TRUE(isHoldState("STOPPING"));
   EXPECT_TRUE(isHoldState("TAKING_OFF"));
   EXPECT_TRUE(isHoldState("FLYING"));
   EXPECT_TRUE(isHoldState("LANDING"));

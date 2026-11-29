@@ -19,7 +19,7 @@ namespace drobot_nav2_plugins
 {
 
 /// mode_manager 의 상태(/mode_state)가 '지상 컨트롤러를 멈춰 둘' 상태인가.
-/// TAKING_OFF·FLYING·LANDING 이면 true. GROUND·빈 문자열·모르는 값은 false.
+/// STOPPING·TAKING_OFF·FLYING·LANDING 이면 true. GROUND·빈 문자열·모르는 값은 false.
 bool isHoldState(const std::string & state);
 
 /// /mode_state 를 구독해 지금 비행 구간인지 알려 준다.

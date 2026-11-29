@@ -6,6 +6,11 @@ mode_manager:
     # 정지 확인 — 선속도가 이 값 미만이어야 전환 허용
     velocity_threshold: 0.05  # m/s
 
+    # 이륙점에 닿은 뒤 서기를 기다리는 최대 시간 (2026-11-29). 반경에 들어오면 STOPPING 으로
+    # 바꾸고 Nav2 컨트롤러(drobot_nav2_plugins::ModeAwareController)가 0 속도를 낸다.
+    # 속도가 velocity_threshold 아래가 되면 변신을 시작한다. 넘으면 경고하고 그대로 이륙한다.
+    stop_timeout: 3.0  # seconds
+
     # 전환 쿨다운 — 착륙 후 최소 대기 시간
     cooldown_after_landing: 3.0  # seconds
 

@@ -13,9 +13,16 @@
     흘려보내 검증할 수 있다 (test/replay_recorded_run.py).
 
 상태 기계
-    GROUND ──이륙점 도달──> TAKING_OFF ──백엔드 완료──> FLYING
-      ^                                                  │
-      └── (쿨다운) ── LANDING <──착륙점 도달────────────────┘
+    GROUND ──이륙점 도달──> STOPPING ──멈춤 확인──> TAKING_OFF ──백엔드 완료──> FLYING
+      ^          (이미 서 있으면 바로 TAKING_OFF)                               │
+      └── (쿨다운) ── LANDING <──착륙점 도달──────────────────────────────────────┘
+
+    STOPPING (2026-11-29) — 예전에는 반경에 들어오는 순간 TAKING_OFF 였다. 정지 조건
+    (velocity_threshold)은 기록만 했고, 로봇을 세우는 쪽도 없어 최고 속도(0.4 m/s)로
+    달리며 변신을 시작했다. 이제 STOPPING 동안 Nav2 컨트롤러가 0 속도를 내고
+    (drobot_nav2_plugins 가 /mode_state 를 본다), 속도가 기준 아래로 떨어지면 이륙한다.
+    stop_timeout 안에 안 서면 경고와 함께 이륙한다 — 컨트롤러 감싸기가 없는 예전
+    설정에서도 예전처럼은 동작하게.
 """
 from __future__ import annotations
 
@@ -28,6 +35,7 @@ GROUND_TO_AIR = 0
 AIR_TO_GROUND = 1
 
 GROUND, TAKING_OFF, FLYING, LANDING = "GROUND", "TAKING_OFF", "FLYING", "LANDING"
+STOPPING = "STOPPING"
 
 
 @dataclass(frozen=True)
@@ -62,6 +70,11 @@ class Arrival:
     state_from: str
     state_to: str
     blocked: str | None = None   # 배터리 등으로 이륙을 막았으면 그 이유
+    stopping: bool = False       # 이륙점에 닿아 정지를 시작했다 (아직 이륙 아님)
+    stop_timed_out: bool = False  # stop_timeout 안에 못 서서 그냥 이륙한다
+    x: float = math.nan          # 이 판정 때 로봇의 실제 위치
+    y: float = math.nan
+    stop_time: float = 0.0       # STOPPING 에 머문 시간 (s)
 
 
 class SwitchTracker:
@@ -73,8 +86,11 @@ class SwitchTracker:
                  battery_emergency_threshold: float = 15.0,
                  battery_safety_margin: float = 1.2,
                  battery_capacity_wh: float = 100.0,
-                 require_battery: bool = False):
+                 require_battery: bool = False,
+                 stop_timeout: float = 3.0):
         self.arrival_radius = arrival_radius
+        self.stop_timeout = stop_timeout
+        self.stop_started: float | None = None
         self.velocity_threshold = velocity_threshold
         self.cooldown_after_landing = cooldown_after_landing
         self.max_flight_distance = max_flight_distance
@@ -200,6 +216,19 @@ class SwitchTracker:
         tgt = self.points[self.idx]
         d = math.dist((x, y), (tgt.x, tgt.y))
         self.closest = min(self.closest, d)
+
+        if self.state == STOPPING:
+            # 서는 동안 조금 미끄러져 반경 밖으로 나가도 계속 기다린다
+            waited = t - (self.stop_started if self.stop_started is not None else t)
+            stopped = speed <= self.velocity_threshold
+            if not stopped and waited <= self.stop_timeout:
+                return None
+            self.state = TAKING_OFF
+            self.stop_started = None
+            return Arrival(self.idx, len(self.points), tgt, d, speed, stopped, False,
+                           STOPPING, TAKING_OFF, stop_timed_out=not stopped,
+                           x=x, y=y, stop_time=waited)
+
         if d > self.arrival_radius:
             return None
 
@@ -226,9 +255,16 @@ class SwitchTracker:
                                was, was, blocked=why)
             self.blocked_reason = None
 
+        if tgt.is_takeoff and speed > self.velocity_threshold:
+            # 달리는 중이다 — 먼저 세운다 (STOPPING 주석)
+            self.state = STOPPING
+            self.stop_started = t
+            return Arrival(self.idx, len(self.points), tgt, d, speed, False, False,
+                           was, STOPPING, stopping=True, x=x, y=y)
+
         self.state = TAKING_OFF if tgt.is_takeoff else LANDING
         return Arrival(self.idx, len(self.points), tgt, d, speed,
-                       speed <= self.velocity_threshold, False, was, self.state)
+                       speed <= self.velocity_threshold, False, was, self.state, x=x, y=y)
 
     def complete(self, t: float) -> str:
         """백엔드가 이착륙을 끝냈다고 알릴 때 부른다. 다음 상태를 돌려준다."""

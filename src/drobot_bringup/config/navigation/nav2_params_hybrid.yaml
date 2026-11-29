@@ -45,7 +45,7 @@ controller_server:
     controller_plugins: ["FollowPath"]
 
     progress_checker:
-      # 비행 구간(/mode_state 가 TAKING_OFF·FLYING·LANDING)에는 진전 검사를 쉰다 (2026-11-29).
+      # 이륙 정지·비행 구간(/mode_state 가 STOPPING·TAKING_OFF·FLYING·LANDING)에는 진전 검사를 쉰다.
       # 비행 한 번이 변신 포함 약 30 s 라 아래 허용치와 맞닿아, 비행 중에 BT 가 복구를 돌렸다.
       plugin: "drobot_nav2_plugins::ModeAwareProgressChecker"
       inner_plugin: "nav2_controller::SimpleProgressChecker"
@@ -70,7 +70,7 @@ controller_server:
 
     # Rotation Shim: 경로 시작 방향과 로봇 heading 차이가 크면 제자리 회전 후 출발
     FollowPath:
-      # 비행 구간에는 0 속도를 내고 DWB 를 부르지 않는다 (2026-11-29). 상자 위(지역 지도 254)에
+      # 이륙 정지·비행 구간에는 0 속도를 내고 DWB 를 부르지 않는다 (2026-11-29). 상자 위(지역 지도 254)에
       # 떠 있는 로봇에게 DWB 가 'No valid trajectories' 를 내 BT 가 후진·회전 복구를 돌렸다.
       # 안쪽 컨트롤러는 같은 이름(FollowPath)으로 configure 되므로 아래 파라미터를 그대로 읽는다.
       plugin: "drobot_nav2_plugins::ModeAwareController"

@@ -65,7 +65,7 @@ from drobot_msgs.msg import ModeSwitchPlan
 from drobot_mode_manager.backends import cli_sender, make_backend
 from drobot_mode_manager.flight_profile import FlightSegment, Pose
 from drobot_mode_manager.flight_sequence import TakeoffAttempts, run_segment
-from drobot_mode_manager.switch_tracker import GROUND, SwitchPoint, SwitchTracker
+from drobot_mode_manager.switch_tracker import GROUND, STOPPING, SwitchPoint, SwitchTracker
 
 try:
     from robot_localization.srv import SetPose
@@ -120,6 +120,8 @@ class ModeManager(Node):
             # INA226 이 아직 없다. 시뮬에서는 배터리를 몰라도 진행한다.
             # 실물에서는 True 로 올린다 — 그때는 '모르면 안 띄운다'가 맞다.
             require_battery=p("require_battery", False).value,
+            # 이륙점에 닿아 정지를 기다리는 최대 시간. 넘으면 경고하고 이륙한다.
+            stop_timeout=p("stop_timeout", 3.0).value,
         )
         self.warned_tf = False
         self.warned_batt = False
@@ -405,14 +407,32 @@ class ModeManager(Node):
                 f"이륙 금지 ({ev.point.x:.2f}, {ev.point.y:.2f}) — {ev.blocked}")
             return
 
-        self.get_logger().info(
-            f"[{ev.index + 1}/{ev.total}] {ev.point.label}점 도달 "
-            f"({ev.point.x:.2f}, {ev.point.y:.2f})  오차 {ev.error_m:.2f} m · "
-            f"속도 {ev.speed:.3f} m/s · "
-            f"{'정지함' if ev.stopped else '주행 중 — 단계 2 에서 정지 명령이 필요하다'}")
+        if ev.stopping:
+            # 아직 이륙하지 않는다. /mode_state 가 STOPPING 이 되면 Nav2 컨트롤러가
+            # 0 속도를 낸다 (drobot_nav2_plugins). 멈추면 다음 update 가 TAKING_OFF 를 준다.
+            self.get_logger().info(
+                f"[{ev.index + 1}/{ev.total}] {ev.point.label}점 도달 "
+                f"({ev.point.x:.2f}, {ev.point.y:.2f})  오차 {ev.error_m:.2f} m · "
+                f"속도 {ev.speed:.3f} m/s — 정지 중")
+            return
+
+        if ev.state_from == STOPPING:
+            if ev.stop_timed_out:
+                self.get_logger().warn(
+                    f"  {ev.stop_time:.1f} s 안에 서지 않았다 (속도 {ev.speed:.3f} m/s) — "
+                    f"그대로 이륙한다. Nav2 컨트롤러가 ModeAwareController 인지 확인할 것")
+            else:
+                self.get_logger().info(
+                    f"  정지 확인 ({ev.stop_time:.1f} s, 속도 {ev.speed:.3f} m/s) — "
+                    f"실제 위치 ({ev.x:.2f}, {ev.y:.2f}), 이륙점과 {ev.error_m:.2f} m")
+        else:
+            self.get_logger().info(
+                f"[{ev.index + 1}/{ev.total}] {ev.point.label}점 도달 "
+                f"({ev.point.x:.2f}, {ev.point.y:.2f})  오차 {ev.error_m:.2f} m · "
+                f"속도 {ev.speed:.3f} m/s · 정지함")
 
         if ev.point.is_takeoff:
-            self._start_flight(ev.point)
+            self._start_flight(ev.point, ev.x, ev.y)
         else:
             # 착륙점 도달은 비행이 이미 끝난 뒤에만 일어난다
             # (비행 구간 전체를 백엔드가 한 번에 수행하기 때문).
@@ -443,8 +463,12 @@ class ModeManager(Node):
             else f"  지상 속도 {pct:.1f}% 로 제한 (비행 중)")
 
     # ---------- 비행 실행 ----------
-    def _start_flight(self, up: SwitchPoint):
+    def _start_flight(self, up: SwitchPoint, x0: float = math.nan, y0: float = math.nan):
         """이륙점에서 짝 착륙점까지를 한 번에 수행한다.
+
+        (x0, y0) 는 로봇이 실제로 멈춘 자리다. 비행은 거기서 시작한다 — 예전에는
+        계획상의 이륙점에서 시작해, 0.35 m 떨어진 곳에 있던 로봇을 set_pose 가
+        계획점으로 옮겨 놓았다 (실제 비행이면 생길 수 없는 점프).
 
         왜 한 번에 하나: 이륙과 착륙을 따로 돌리면 그 사이에 로봇이
         '공중에 있는데 Nav2 가 지상 주행을 명령하는' 상태가 생긴다.
@@ -458,8 +482,15 @@ class ModeManager(Node):
             self.tracker.complete(self._now())
             return
 
+        if math.isnan(x0) or math.isnan(y0):
+            x0, y0 = up.x, up.y
+        dist = math.dist((x0, y0), (down.x, down.y))
+        if dist > self.tracker.max_flight_distance + 1e-6:
+            self.get_logger().warn(
+                f"  실제 출발점에서 착륙점까지 {dist:.2f} m — 1 회 비행 한계 "
+                f"{self.tracker.max_flight_distance} m 를 넘는다 (계획점 기준으로는 지켰다)")
         seg = FlightSegment(
-            x0=up.x, y0=up.y, x1=down.x, y1=down.y,
+            x0=x0, y0=y0, x1=down.x, y1=down.y,
             altitude=up.flight_altitude, yaw=self.yaw,
             takeoff_time=self.takeoff_time, landing_time=self.landing_time,
             speed=self.flight_speed)

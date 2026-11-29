@@ -16,7 +16,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from drobot_mode_manager.switch_tracker import (   # noqa: E402
-    AIR_TO_GROUND, FLYING, GROUND, GROUND_TO_AIR, SwitchPoint, SwitchTracker)
+    AIR_TO_GROUND, FLYING, GROUND, GROUND_TO_AIR, STOPPING, TAKING_OFF, SwitchPoint,
+    SwitchTracker)
 
 
 def plan(up_xy=(1.5, 1.6), down_xy=(1.3, 4.5), e_up=6.6, e_down=4.6, alt=0.8):
@@ -173,3 +174,59 @@ if __name__ == "__main__":
             print(f"  ❌ {fn.__name__}  — {type(e).__name__}: {e}")
     print(f"\n{len(fns) - fail}/{len(fns)} 통과")
     sys.exit(1 if fail else 0)
+
+
+def test_moving_arrival_stops_before_takeoff():
+    """달리면서 이륙점에 닿으면 먼저 STOPPING, 멈춘 뒤에 TAKING_OFF (2026-11-29).
+
+    예전에는 반경에 들어오는 순간 0.4 m/s 로 달리면서 변신을 시작했다.
+    """
+    tr = SwitchTracker(velocity_threshold=0.05, stop_timeout=3.0)
+    tr.set_plan(plan())
+    ev = tr.update(0.0, 1.5, 1.3, 0.40)                    # 0.30 m, 달리는 중
+    assert ev is not None and ev.stopping and not ev.stopped
+    assert tr.state == STOPPING
+    assert tr.update(0.5, 1.5, 1.4, 0.20) is None          # 아직 감속 중
+    ev = tr.update(1.0, 1.5, 1.42, 0.01)                   # 섰다
+    assert ev is not None and ev.state_from == STOPPING and ev.state_to == TAKING_OFF
+    assert ev.stopped and not ev.stop_timed_out
+    assert abs(ev.stop_time - 1.0) < 1e-9
+    assert (ev.x, ev.y) == (1.5, 1.42)                     # 비행은 실제로 선 자리에서
+    assert tr.state == TAKING_OFF
+
+
+def test_stopped_arrival_takes_off_at_once():
+    """이미 서 있으면 STOPPING 을 거치지 않는다 (예전 동작 그대로)."""
+    tr = SwitchTracker()
+    tr.set_plan(plan())
+    ev = tr.update(0.0, 1.5, 1.6, 0.0)
+    assert ev is not None and not ev.stopping and ev.state_to == TAKING_OFF
+
+
+def test_stop_timeout_takes_off_anyway():
+    """stop_timeout 안에 안 서면 경고와 함께 이륙한다 (컨트롤러 감싸기가 없는 설정)."""
+    tr = SwitchTracker(stop_timeout=3.0)
+    tr.set_plan(plan())
+    tr.update(0.0, 1.5, 1.3, 0.40)
+    assert tr.update(2.9, 1.5, 1.9, 0.40) is None
+    ev = tr.update(3.1, 1.5, 2.0, 0.40)
+    assert ev is not None and ev.stop_timed_out and not ev.stopped
+    assert tr.state == TAKING_OFF
+
+
+def test_stopping_continues_outside_radius():
+    """서는 동안 조금 미끄러져 반경 밖으로 나가도 이륙을 놓치지 않는다."""
+    tr = SwitchTracker(arrival_radius=0.35)
+    tr.set_plan(plan())
+    tr.update(0.0, 1.5, 1.3, 0.40)                         # 0.30 m 에서 정지 시작
+    ev = tr.update(0.8, 1.5, 2.0, 0.0)                     # 0.40 m 지나서 섰다
+    assert ev is not None and ev.state_to == TAKING_OFF
+
+
+def test_plan_rejected_while_stopping():
+    """정지 중에도 새 계획은 받지 않는다."""
+    tr = SwitchTracker()
+    tr.set_plan(plan())
+    tr.update(0.0, 1.5, 1.3, 0.40)
+    assert tr.state == STOPPING
+    assert tr.set_plan(plan(up_xy=(9.0, 9.0))) is False
