@@ -46,6 +46,7 @@ printf "월드\t세트\t가중치\t선택\t고른 경로\t계획 s\t대안\n" | 
 for W in $WORLDS; do for E in $SETS; do for CW in $WEIGHTS; do
   SRC=$REPO/src/drobot_bringup/config/navigation/nav2_params_hybrid.yaml
   [ "$E" = derived ] && SRC=$REPO/src/drobot_bringup/config/navigation/nav2_params_hybrid_derived.yaml
+  case "$E" in estimated_v0|estimated_v1) SRC=$REPO/src/drobot_bringup/config/navigation/nav2_params_hybrid_$E.yaml ;; esac
   P=$WORK/p_${W}_${E}_${CW}.yaml
   LOG=$WORK/log_${W}_${E}_${CW}.log
   sed -e "s#use_sim_time: true#use_sim_time: false#g" \

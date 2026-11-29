@@ -46,10 +46,14 @@ NAV = ROOT / 'src/drobot_bringup/config/navigation'
 NAV2_FILES = {
     'default': NAV / 'nav2_params_hybrid.yaml',
     'derived': NAV / 'nav2_params_hybrid_derived.yaml',
+    'estimated_v0': NAV / 'nav2_params_hybrid_estimated_v0.yaml',
+    'estimated_v1': NAV / 'nav2_params_hybrid_estimated_v1.yaml',
 }
 ENERGY_FILES = {
     'default': ROOT / 'src/drobot_hybrid_planner/config/energy_params.yaml',
     'derived': ROOT / 'src/drobot_hybrid_planner/config/energy_params_derived.yaml',
+    'estimated_v0': ROOT / 'src/drobot_hybrid_planner/config/energy_params_estimated_v0.yaml',
+    'estimated_v1': ROOT / 'src/drobot_hybrid_planner/config/energy_params_estimated_v1.yaml',
 }
 ELEVATION_FILE = ROOT / 'src/drobot_costmap_2_5d/config/elevation_params.yaml'
 PHYSICAL_FILE = ROOT / 'src/drobot_description/config/robot_physical.yaml'
@@ -104,18 +108,19 @@ def _diff(expected: dict, actual: dict, keys) -> list:
             for k in sorted(keys) if expected[k] != actual[k]]
 
 
-def test_two_nav2_files_differ_only_in_energy():
-    """에너지 계수 말고는 default 와 derived 가 같아야 한다."""
+@pytest.mark.parametrize('name', sorted(set(NAV2_FILES) - {'default'}))
+def test_nav2_files_differ_only_in_energy(name):
+    """에너지 블록 말고는 모든 세트 파일이 default 와 같아야 한다."""
     a = _load(NAV2_FILES['default'])
-    b = _load(NAV2_FILES['derived'])
+    b = _load(NAV2_FILES[name])
     for d in (a, b):
         d['planner_server']['ros__parameters'].pop('energy_model')
     la, lb = _leaves(a), _leaves(b)
     only = sorted(set(la) ^ set(lb))
     assert not only, f'한쪽 파일에만 있는 키: {only}'
     bad = _diff(la, lb, la.keys())
-    assert not bad, ('에너지 블록 밖에서 두 파일이 다르다 — 세트를 바꾸면 이것도 같이 '
-                     '바뀐다:\n' + '\n'.join(bad))
+    assert not bad, (f'에너지 블록 밖에서 default 와 {name} 파일이 다르다 — 세트를 바꾸면 '
+                     '이것도 같이 바뀐다:\n' + '\n'.join(bad))
 
 
 @pytest.mark.parametrize('name', sorted(NAV2_FILES))

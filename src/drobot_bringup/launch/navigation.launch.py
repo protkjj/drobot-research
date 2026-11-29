@@ -199,11 +199,25 @@ def launch_setup(context):
     # 이착륙 에너지는 INA226 실측 전이라 확정값이 없는데, 이 값이 비행 선택
     # 여부를 통째로 좌우한다. default 로는 벤치마크 5개 맵 전부에서 모드 전환이
     # 0회였다. 실측 전까지 한쪽을 고르지 않고 둘 다 돌려 비교한다.
+    #   estimated_v1 : 문헌·물리식으로 추정한 값 + 튜닝한 가중치 (2026-11-29). 논문의 주 기체
+    #                  v1(6.5 kg, 16 인치) — 주행 33 W, 비행 1025 W. 이착륙 1회가 평지 84 m
+    #                  상당이라, 길이 막혔거나 우회가 약 52 m 를 넘을 때만 난다.
+    #   estimated_v0 : 같은 방식으로 추정한 v0(3.2 kg, 8 인치) 값 — 주행 29 W, 비행 725 W.
+    #   default·derived 의 값은 근거 없는 자리값이다.
     planner = context.launch_configurations.get('planner', 'smac2d')
     energy = context.launch_configurations.get('energy', 'default')
     if planner == 'proposed':
-        fname = ('nav2_params_hybrid_derived.yaml' if energy == 'derived'
-                 else 'nav2_params_hybrid.yaml')
+        energy_files = {
+            'default': 'nav2_params_hybrid.yaml',
+            'derived': 'nav2_params_hybrid_derived.yaml',
+            'estimated_v0': 'nav2_params_hybrid_estimated_v0.yaml',
+            'estimated_v1': 'nav2_params_hybrid_estimated_v1.yaml',
+        }
+        if energy not in energy_files:
+            # 모르는 이름을 default 로 조용히 돌리면 다른 세트로 실험한 줄 알게 된다.
+            raise RuntimeError(
+                f"energy:={energy} 는 없는 세트다. 쓸 수 있는 값: {', '.join(energy_files)}")
+        fname = energy_files[energy]
         nav2_params = os.path.join(bringup_pkg, 'config', 'navigation', fname)
     else:
         nav2_params = os.path.join(
@@ -561,7 +575,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'energy',
             default_value='default',
-            description="에너지 파라미터 세트: default | derived "
+            description="에너지 파라미터 세트: default | derived | estimated_v0 | estimated_v1 "
                         "(proposed 플래너에서만 의미 있음)",
         ),
         DeclareLaunchArgument(
