@@ -42,6 +42,7 @@ FIELDS = [
     "num_switches",
     "success",
     "flight_energy_wh",
+    "flight_energy_sim_wh",
     "ground_energy_wh",
     "planner_time_s",
 ]
@@ -66,7 +67,13 @@ def summarize(run: dict, planner: str, trial_id: int) -> dict:
     """record_run 의 JSON 한 건을 한 행으로."""
     switches = run.get("mode_switches", [])
     # 비행 에너지는 플래너의 '예상값' 이다. 실측(INA226)이 아니다.
-    flight_wh = sum(s.get("energy_wh", 0.0) for s in switches)
+    # 계획의 total_flight_energy(순항 + 이착륙)를 쓴다. 예전에는 이착륙점의 energy_wh 만
+    # 더해 순항이 빠졌다 (nogap: 1.44 Wh vs 실제 계획 4.63 Wh, 2026-11-29). 그 값이 없는
+    # 예전 기록은 예전 방식으로 낸다.
+    if run.get("plan_flight_energy_wh") is not None:
+        flight_wh = float(run["plan_flight_energy_wh"])
+    else:
+        flight_wh = sum(s.get("energy_wh", 0.0) for s in switches)
 
     # num_switches 는 '계획' 이 아니라 '실제로 수행한 횟수' 다.
     # 둘이 다를 수 있다 — 계획에 전환점이 있어도 로봇이 거기까지 못 가면
@@ -88,6 +95,9 @@ def summarize(run: dict, planner: str, trial_id: int) -> dict:
         # 완료 != 성공. record_run 이 GoalStatus 로 판정한 값만 믿는다.
         "success": run.get("result") == "succeeded",
         "flight_energy_wh": round(flight_wh, 3) if switches else 0.0,
+        # 시뮬 가상 로터로 잰 값 (energy_logger air_source: rotor_sim). 없으면 빈칸.
+        "flight_energy_sim_wh": (round(float(run["flight_energy_sim_wh"]), 3)
+                                 if run.get("flight_energy_sim_wh") is not None else UNKNOWN),
         "ground_energy_wh": UNKNOWN,
         "planner_time_s": (round(float(run["planner_time_s"]), 3)
                            if run.get("planner_time_s") is not None else UNKNOWN),

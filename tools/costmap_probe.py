@@ -124,6 +124,8 @@ def main():
     ap.add_argument("--y1", type=float, required=True)
     ap.add_argument("--step", type=float, default=0.1)
     ap.add_argument("--timeout", type=float, default=10.0)
+    ap.add_argument("--fresh-wait", type=float, default=5.0,
+                    help="래치된 첫 메시지 뒤 새 메시지를 기다리는 시간 (s)")
     ap.add_argument("--mode", choices=["cost", "elevation"], default="cost",
                     help="cost: costmap_raw 등급 / elevation: elevation_grid 의 높이")
     # 2026-11-20 에 1.2 -> 1.55 (천장 판정을 플래너 모델로 통일). 레이어가 이 값으로
@@ -151,16 +153,32 @@ def main():
     node = Node("costmap_probe")
     box = {}
 
+    def keep_newest(m):
+        """가장 최근 시각의 메시지를 남기고, 처음 것 뒤에 온 개수를 센다."""
+        st = (m.header.stamp.sec, m.header.stamp.nanosec)
+        if "m" in box:
+            box["fresh"] = box.get("fresh", 0) + 1
+            if st < box["st"]:
+                return
+        box["m"], box["st"] = m, st
+
     if a.mode == "cost":
         from nav2_msgs.msg import Costmap
-        node.create_subscription(Costmap, topic, lambda m: box.setdefault("m", m), latched)
+        node.create_subscription(Costmap, topic, keep_newest, latched)
     else:
         from nav_msgs.msg import OccupancyGrid
-        node.create_subscription(OccupancyGrid, topic, lambda m: box.setdefault("m", m), latched)
+        node.create_subscription(OccupancyGrid, topic, keep_newest, latched)
 
     t0 = time.time()
     while "m" not in box and time.time() - t0 < a.timeout:
         rclpy.spin_once(node, timeout_sec=0.1)
+    # 래치로 처음 받은 것은 낡았을 수 있다 — 2026-11-29: 레이어 토픽에서 수백 초 전 것을 받아
+    # '어느 레이어에도 없는데 master 에만 있다' 고 잘못 읽었다. 새로 발행되는 것을 기다린다.
+    t1 = time.time()
+    while "m" in box and box.get("fresh", 0) < 1 and time.time() - t1 < a.fresh_wait:
+        rclpy.spin_once(node, timeout_sec=0.1)
+    if "m" in box and box.get("fresh", 0) < 1:
+        print(f"주의: {a.fresh_wait:.0f} 초 동안 새 메시지가 없어 래치된 것을 쓴다 — 낡았을 수 있다")
     if "m" not in box:
         # 이름이 다를 수 있으니 후보를 보여준다. 이 시점이면 그래프 발견도 끝나 있다
         # (발견에 5 초 넘게 걸리는 걸 봤다 — 그래서 이름을 미리 찾지 않는다).
@@ -179,7 +197,8 @@ def main():
     res = info.resolution
     ox, oy = info.origin.position.x, info.origin.position.y
 
-    print(f"{topic}  {W}x{H} @ {res} m  원점 ({ox:.2f}, {oy:.2f})  모드 {a.mode}")
+    print(f"{topic}  {W}x{H} @ {res} m  원점 ({ox:.2f}, {oy:.2f})  모드 {a.mode}  "
+          f"시각 {box['st'][0]}.{box['st'][1] // 10**6:03d}")
     col_title, col_fn = planner_column(topic)
     if a.mode == "cost":
         print(f"{'거리':>6} {'x':>7} {'y':>7} {'cell':>12} {'값':>5}  "

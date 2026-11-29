@@ -33,12 +33,13 @@ import time
 from pathlib import Path as FsPath
 
 import rclpy
+import rclpy.parameter
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 
 from geometry_msgs.msg import PoseStamped, Twist
-from std_msgs.msg import String
+from std_msgs.msg import Float32, String
 from nav_msgs.msg import Odometry, Path
 from action_msgs.msg import GoalStatus
 from nav2_msgs.action import NavigateToPose
@@ -68,6 +69,10 @@ GOALS = {
     "base_map_h0.05":  (2.0, 10.0),
     "base_map_h0.3":   (2.0, 10.0),
     "base_map_h0.5":   (2.0, 10.0),
+    # 비행 강제(nogap) · 좁은 틈(narrow) — spawn_positions.yaml 과 같은 목표
+    "base_map_h0.5_nogap":   (2.0, 10.0),
+    "base_map_h0.5_narrow":  (2.0, 10.0),
+    "base_map_h0.5_narrow1": (2.0, 10.0),
     "base_map_h1":     (2.0, 10.0),
     "base_map_h1.8":   (2.0, 10.0),
     "base_map_h2.5":   (2.0, 10.0),
@@ -91,6 +96,10 @@ LATCHED = QoSProfile(depth=1,
 class Recorder(Node):
     def __init__(self, world: str, goal_xy, timeout: float):
         super().__init__("drobot_run_recorder")
+        # 노드 시계만 sim time 으로 — 비행 에너지(/energy/air_power) 적분용. 벽시계로 적분하면
+        # RTF < 1 일 때 같은 비행에 에너지가 부풀려진다. 나머지 기록(time.time())은 그대로 벽시계다.
+        self.set_parameters([rclpy.parameter.Parameter(
+            "use_sim_time", rclpy.parameter.Parameter.Type.BOOL, True)])
         self.world = world
         self.goal_xy = goal_xy
         self.timeout = timeout
@@ -109,12 +118,18 @@ class Recorder(Node):
         self.plan_msg = None
         self.t0 = time.time()
         self.result = None
+        # 비행 전력 실측(시뮬 로터) 적분 — energy_logger(air_source: rotor_sim) 의 /energy/air_power
+        self.air_j = 0.0
+        self.air_seen = False
+        self.plan_flight_wh = None    # 마지막 비어 있지 않은 계획의 total_flight_energy
+        self._air_last = None
 
         self.create_subscription(Path, "/plan", self._on_plan, 10)
         self.create_subscription(Odometry, "/odom", self._on_odom, 20)
         self.create_subscription(Twist, "/cmd_vel", self._on_cmd, 20)
         # mode_manager 가 실제로 뭘 했는지. 계획과 실행은 다를 수 있다.
         self.create_subscription(String, "/mode_state", self._on_mode, 10)
+        self.create_subscription(Float32, "/energy/air_power", self._on_air, 10)
         if ModeSwitchPlan is not None:
             self.create_subscription(ModeSwitchPlan, "/mode_switch_points",
                                      self._on_switch, LATCHED)
@@ -150,6 +165,16 @@ class Recorder(Node):
         self.cmd.append((round(time.time() - self.t0, 3),
                          round(msg.linear.x, 4), round(msg.angular.z, 4)))
 
+    def _on_air(self, msg: Float32):
+        """비행 전력(W)을 실험 내내 적분한다. 지상에서는 로터가 멈춰 0 이다."""
+        t, p = self.get_clock().now().nanoseconds * 1e-9, float(msg.data)
+        if self._air_last is not None:
+            t0, p0 = self._air_last
+            if 0.0 < t - t0 < 1.0:
+                self.air_j += 0.5 * (p0 + p) * (t - t0)
+        self._air_last = (t, p)
+        self.air_seen = True
+
     def _on_mode(self, msg: String):
         """mode_manager 의 상태 전이를 기록한다.
 
@@ -176,6 +201,9 @@ class Recorder(Node):
             "energy_wh": s.estimated_energy_cost,
             "pair_id": int(s.pair_id),
         } for s in msg.switch_points]
+        # 순항까지 더한 계획 비행 에너지. 이착륙점의 energy_wh 는 전환 비용만이다
+        # (hybrid_astar_planner.cpp — 순항은 total_flight_energy 에만 들어 있다).
+        self.plan_flight_wh = float(msg.total_flight_energy)
 
     # ---- 실행 ----
     def send_goal(self) -> bool:
@@ -236,9 +264,12 @@ class Recorder(Node):
             "odom": self.odom,
             "cmd_vel": self.cmd,
             "mode_switches": self.switches,
+            "plan_flight_energy_wh": self.plan_flight_wh,
             "n_plans": self.n_plans,
             "n_plans_with_switches": self.n_plans_switch,
             "mode_timeline": self.mode_timeline,
+            # 시뮬 로터로 잰 비행 에너지 (Wh). 토픽이 없었으면 None — 0 과 구분한다.
+            "flight_energy_sim_wh": (round(self.air_j / 3600.0, 4) if self.air_seen else None),
             "duration_s": round(time.time() - self.t0, 2),
             "planner_time_s": (round(self.planner_time, 3)
                                if self.planner_time is not None else None),

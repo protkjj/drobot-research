@@ -36,6 +36,9 @@
       <odom_frame>odom</odom_frame>
       <robot_base_frame>base_footprint</robot_base_frame>
       <odom_topic>/odom</odom_topic>
+      <!-- 3: z·roll·pitch 까지 낸다 — 비행(가상 로터) 중 높이가 /odom 에 있어야 한다.
+           기본값 2 는 z=0 으로 낸다. 지상 주행에서는 EKF two_d_mode 가 z 를 버리니 영향 없다. -->
+      <dimensions>3</dimensions>
     </plugin>
   </gazebo>
 
