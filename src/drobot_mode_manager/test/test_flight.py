@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from drobot_mode_manager.backends import (        # noqa: E402
     GazeboBackend, NullBackend, Px4Backend, cli_sender, make_backend)
 from drobot_mode_manager.flight_profile import (  # noqa: E402
-    FlightSegment, pose_at, sample)
+    FlightSegment, air_route_from_path, pose_at, sample)
 
 # base_map_h0.5 의 실제 계획과 같은 구간
 SEG = FlightSegment(x0=1.53, y0=1.62, x1=1.33, y1=4.53, altitude=0.8,
@@ -202,3 +202,46 @@ if __name__ == "__main__":
             fail += 1; print(f"  ❌ {fn.__name__} — {type(e).__name__}: {e}")
     print(f"\n{len(fns) - fail}/{len(fns)} 통과")
     sys.exit(1 if fail else 0)
+
+
+# ---------------------------------------------------------------------------
+# 공중 경로를 따르는 비행 (2026-11-29 hard_corridor)
+#   이착륙점만 직선으로 이으면 그 직선이 3 m 벽 모서리를 지났다. 플래너의 공중 경로는
+#   문 쪽으로 돌아간다. 착륙 방향은 다음 지상 경로 쪽 — 이륙 방향 그대로 내려앉아
+#   착륙 직후 크게 돌거나, 상자 쪽을 보고 구석에 갇혔다.
+# ---------------------------------------------------------------------------
+def _plan_with_dogleg():
+    """지상 (1,8)->(4,8), 공중 (4,8)->(5.3,7.5)->(6.5,9), 지상 (6.5,9)->(8,9)."""
+    pts = [(1.0 + 0.5 * i, 8.0, 0.0) for i in range(7)]           # ... (4,8)
+    pts += [(4.0, 8.0, 1.5), (5.3, 7.5, 1.5), (6.5, 9.0, 1.5)]
+    pts += [(6.5, 9.0, 0.0), (7.0, 9.0, 0.0), (8.0, 9.0, 0.0)]
+    return pts
+
+
+def test_air_route_follows_planner_dogleg():
+    wps, yaw = air_route_from_path(_plan_with_dogleg(), (4.0, 8.0), (6.5, 9.0))
+    assert wps == ((4.0, 8.0), (5.3, 7.5), (6.5, 9.0))
+    assert yaw is not None and abs(yaw - 0.0) < 1e-9          # 착륙 뒤 지상은 +x 방향
+
+
+def test_segment_walks_waypoints_not_straight_line():
+    wps, yaw = air_route_from_path(_plan_with_dogleg(), (4.0, 8.0), (6.5, 9.0))
+    seg = FlightSegment(4.0, 8.0, 6.5, 9.0, 1.5, yaw=math.pi / 2, speed=0.5,
+                        waypoints=wps, landing_yaw=yaw)
+    straight = math.dist((4.0, 8.0), (6.5, 9.0))
+    assert seg.distance > straight                             # 꺾어 돌아간다
+    first_leg = math.dist((4.0, 8.0), (5.3, 7.5))
+    mid = pose_at(seg, seg.takeoff_time + seg.cruise_time * first_leg / seg.distance)
+    assert abs(mid.x - 5.3) < 1e-6 and abs(mid.y - 7.5) < 1e-6  # 경유점을 지난다
+    end = pose_at(seg, seg.total_time)
+    assert (end.x, end.y, end.z) == (6.5, 9.0, 0.0)
+    assert end.yaw == yaw                                      # 착륙 방향으로 내려앉는다
+    assert pose_at(seg, 0.0).yaw == math.pi / 2                # 이륙 땐 원래 방향
+
+
+def test_no_air_run_falls_back_to_straight():
+    ground_only = [(1.0 + 0.5 * i, 8.0, 0.0) for i in range(10)]
+    assert air_route_from_path(ground_only, (4.0, 8.0), (6.5, 9.0)) == ((), None)
+    # 다른 비행 구간밖에 없으면 쓰지 않는다
+    other = [(10.0, 1.0, 0.0), (10.0, 1.0, 1.5), (12.0, 1.0, 1.5), (12.0, 1.0, 0.0)]
+    assert air_route_from_path(other, (4.0, 8.0), (6.5, 9.0)) == ((), None)

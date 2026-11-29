@@ -52,7 +52,7 @@ from rclpy.time import Time
 
 from geometry_msgs.msg import PoseWithCovarianceStamped
 from nav2_msgs.msg import SpeedLimit
-from nav_msgs.msg import Odometry
+from nav_msgs.msg import Odometry, Path as NavPath
 from rcl_interfaces.msg import ParameterType
 from sensor_msgs.msg import BatteryState
 from std_msgs.msg import String
@@ -63,7 +63,7 @@ import tf2_ros
 from drobot_msgs.msg import ModeSwitchPlan
 
 from drobot_mode_manager.backends import cli_sender, make_backend
-from drobot_mode_manager.flight_profile import FlightSegment, Pose
+from drobot_mode_manager.flight_profile import FlightSegment, Pose, air_route_from_path
 from drobot_mode_manager.flight_sequence import TakeoffAttempts, run_segment
 from drobot_mode_manager.switch_tracker import GROUND, STOPPING, SwitchPoint, SwitchTracker
 
@@ -177,6 +177,9 @@ class ModeManager(Node):
         self.create_subscription(ModeSwitchPlan, "/mode_switch_points",
                                  self._on_plan, LATCHED)
         self.create_subscription(Odometry, "/odom", self._on_odom, 20)
+        # 플래너의 실제 경로 — 비행을 이착륙점 직선이 아니라 공중 경로대로 하려고 (2026-11-29)
+        self.last_plan_poses: list[tuple[float, float, float]] = []
+        self.create_subscription(NavPath, "/plan", self._on_plan_path, 10)
         # 인터페이스 규약 C -> C: energy_logger 가 내고 여기서 받는다
         self.create_subscription(BatteryState, "/battery_state",
                                  self._on_battery, 10)
@@ -367,6 +370,10 @@ class ModeManager(Node):
                 self.warned_tf = True
             return odom.pose.pose.position.x, odom.pose.pose.position.y
 
+    def _on_plan_path(self, msg: NavPath):
+        self.last_plan_poses = [(p.pose.position.x, p.pose.position.y, p.pose.position.z)
+                                for p in msg.poses]
+
     def _on_odom(self, msg: Odometry):
         self.state_pub.publish(String(data=self.tracker.state))
 
@@ -485,16 +492,27 @@ class ModeManager(Node):
 
         if math.isnan(x0) or math.isnan(y0):
             x0, y0 = up.x, up.y
-        dist = math.dist((x0, y0), (down.x, down.y))
-        if dist > self.tracker.max_flight_distance + 1e-6:
-            self.get_logger().warn(
-                f"  실제 출발점에서 착륙점까지 {dist:.2f} m — 1 회 비행 한계 "
-                f"{self.tracker.max_flight_distance} m 를 넘는다 (계획점 기준으로는 지켰다)")
+        # 플래너의 공중 경로를 따른다. 못 찾으면 예전처럼 직선 (air_route_from_path 주석)
+        waypoints, landing_yaw = air_route_from_path(
+            self.last_plan_poses, (up.x, up.y), (down.x, down.y))
         seg = FlightSegment(
             x0=x0, y0=y0, x1=down.x, y1=down.y,
             altitude=up.flight_altitude, yaw=self.yaw,
             takeoff_time=self.takeoff_time, landing_time=self.landing_time,
-            speed=self.flight_speed)
+            speed=self.flight_speed,
+            waypoints=waypoints, landing_yaw=landing_yaw)
+        if waypoints:
+            self.get_logger().info(
+                f"  공중 경로 {len(waypoints)} 점을 따라 {seg.distance:.2f} m"
+                + ("" if landing_yaw is None else
+                   f", 착륙 방향 {math.degrees(landing_yaw):.0f}°"))
+        else:
+            self.get_logger().warn(
+                "  /plan 에서 이 비행의 공중 경로를 못 찾았다 — 이착륙점을 직선으로 잇는다")
+        if seg.distance > self.tracker.max_flight_distance + 1e-6:
+            self.get_logger().warn(
+                f"  실제 비행 거리 {seg.distance:.2f} m — 1 회 비행 한계 "
+                f"{self.tracker.max_flight_distance} m 를 넘는다")
         self.flight_seg = seg
         self.flight_up = up
         self.flight_result = None
@@ -604,7 +622,7 @@ class ModeManager(Node):
         #   2) 그다음 SLAM 을 재개한다 — 고쳐진 자세에서 다시 매칭하게
         # 반대로 하면 SLAM 이 옛 자세 기준으로 스캔을 받아 더 틀어진다.
         if self.reset_loc:
-            self._reset_localization(seg.x1, seg.y1, seg.yaw)
+            self._reset_localization(seg.x1, seg.y1, seg.final_yaw)
         if self.pause_slam:
             self._set_slam_paused(False)
 
