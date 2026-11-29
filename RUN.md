@@ -526,6 +526,24 @@ tools/run_batch.py --worlds scn_mixed --planners proposed rover_only shortest_hy
   `planner_server` 를 이름으로 전부 죽이므로 (ROS 도메인이 달라도) `tools/planner_sensitivity.sh` 같은
   플래너 단독 실행과 겹치면 그쪽 결과가 깨진다. 2026-11-29 에 실제로 한 줄을 깼다.
 - 옵션 전체와 열의 뜻은 `tools/run_batch.py` 머리말에 있다.
+- `batch.json` 에 그 배치를 돌린 코드의 커밋이 남는다. 몇 시간짜리 배치가 끊기면 같은 인자에 `--resume` 을 붙여
+  같은 폴더에서 이어 돌린다 (끝난 실행은 건너뛴다).
+
+**본실험 (2026-11-29)** — 본실험 여섯 맵 x 네 방식 x 10회 = 240 실행, 약 6시간 반.
+
+```bash
+nohup python3 tools/run_batch.py \
+    --worlds scn_open scn_detour scn_blocked scn_mixed_wide scn_loop scn_tall \
+    --planners proposed rover_only drone_only shortest_hybrid \
+    --energy estimated_v1 --repeats 10 --run-timeout 330 \
+    --out benchmark/results/batch/main_20261129 > benchmark/results/batch/main_20261129.log 2>&1 &
+```
+
+- `--run-timeout 330`: `scn_loop` 의 로버 only 가 69 m 를 도는 데 185 s 가 걸려 기본 180 s 로는 timeout 이 된다.
+- 비행은 기본 백엔드(`backend: sim`, 운동학 재생)다. 물리 비행(`gz_multicopter`)은 쓰지 않는다 — 에너지를
+  v1 세트의 모델로 매기는데 시뮬 기체는 v0 형상이라, 로터로 잰 값과 섞으면 기준이 둘이 된다.
+- 도는 동안 이 머신에서 `./sync.sh` 를 따로 돌리지 않는다 (3-E 위 주의). 멈추려면
+  `pkill -TERM -f run_batch.py` — 여기까지 집계하고 시뮬을 끈 뒤 끝난다.
 
 ## 3-F. 비교 대상 — 같은 플래너에 제한만 건다 (2026-11-29)
 

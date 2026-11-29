@@ -1,0 +1,5 @@
+world,planner,energy,n,started,succeeded,success_rate,failed_attempts,time_mean_s,time_std_s,energy_mean_wh,energy_std_wh
+scn_detour,proposed,estimated_v1,1,1,1,1.0,0,68.78,,0.706,
+scn_detour,shortest_hybrid,estimated_v1,1,1,1,1.0,0,70.76,,4.203,
+scn_mixed_wide,proposed,estimated_v1,1,1,1,1.0,0,90.07,,4.408,
+scn_mixed_wide,shortest_hybrid,estimated_v1,1,1,1,1.0,0,99.85,,11.258,

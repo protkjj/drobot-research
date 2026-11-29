@@ -1,0 +1,5 @@
+world,planner,energy,repeat,attempts,result,success,duration_s,distance_m,takeoffs,total_energy_wh,ground_energy_wh,flight_energy_wh,planner_time_s,json
+scn_detour,proposed,estimated_v1,1,1,succeeded,True,68.78,23.115,0,0.706,0.706,0.0,1.747,scn_detour__proposed__estimated_v1__r01_a1.json
+scn_detour,shortest_hybrid,estimated_v1,1,1,succeeded,True,70.76,17.966,1,4.203,0.49,3.712,0.789,scn_detour__shortest_hybrid__estimated_v1__r01_a1.json
+scn_mixed_wide,proposed,estimated_v1,1,1,succeeded,True,90.07,25.885,1,4.408,0.734,3.674,1.031,scn_mixed_wide__proposed__estimated_v1__r01_a1.json
+scn_mixed_wide,shortest_hybrid,estimated_v1,1,1,succeeded,True,99.85,18.397,3,11.258,0.401,10.857,1.113,scn_mixed_wide__shortest_hybrid__estimated_v1__r01_a1.json
