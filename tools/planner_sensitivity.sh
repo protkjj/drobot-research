@@ -1,0 +1,87 @@
+#!/bin/bash
+# 플래너 단독 실행으로 '지상 vs 비행' 선택이 파라미터에 얼마나 민감한지 잰다.
+#
+# 왜 필요한가
+#     2026-11-29: derived 세트에서 비행이 선택된 이유가 에너지가 아니라 경로 여유 비용
+#     (clearance_weight)이었다. 같은 맵에서 그 값만 바꿔 선택이 어디서 뒤집히는지 본다.
+#     Gazebo 없이 planner_server 하나에 prior map 을 심어 돌리므로 결과가 매번 같다.
+#
+# 하는 일 (조합마다)
+#     nav2_params_hybrid(_derived).yaml 을 복사해 use_sim_time 끔, prior_map 경로 채움,
+#     clearance_weight 바꿈, 대안 탐색 시간 8 s 로 늘림 → planner_server 를 별도 도메인에서
+#     띄워 출발 (2,1) → 목표 (2,10) 계획 1 번 → '경로 생성' · '대안 비교' 줄을 표로.
+#
+# 사용 (빌드 후, 저장소 루트에서)
+#     tools/planner_sensitivity.sh                               # 기본 조합
+#     WORLDS="base_map_h0.5_narrow1" SETS="derived" WEIGHTS="0 0.5 1.0" tools/planner_sensitivity.sh
+#
+# 출력: 표준출력 + dumps/sensitivity_<시각>.tsv
+set -u
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+WORLDS=${WORLDS:-"base_map_h0.5_narrow1 base_map_h0.5"}
+SETS=${SETS:-"default derived"}
+WEIGHTS=${WEIGHTS:-"0.0 0.25 0.5 1.0 2.0"}
+DOMAIN=${DOMAIN:-89}
+WORK=$(mktemp -d)
+OUT=$REPO/dumps/sensitivity_$(date +%Y%m%d_%H%M%S).tsv
+mkdir -p "$REPO/dumps"
+
+set +u   # ROS setup 스크립트는 정의 안 된 변수를 읽는다
+source /opt/ros/jazzy/setup.bash
+source "$REPO/install/setup.bash"
+set -u
+export ROS_DOMAIN_ID=$DOMAIN
+MAPS=$(ros2 pkg prefix drobot_description)/share/drobot_description/maps
+
+printf "월드\t세트\t가중치\t선택\t고른 경로\t계획 s\t대안\n" | tee "$OUT"
+for W in $WORLDS; do for E in $SETS; do for CW in $WEIGHTS; do
+  SRC=$REPO/src/drobot_bringup/config/navigation/nav2_params_hybrid.yaml
+  [ "$E" = derived ] && SRC=$REPO/src/drobot_bringup/config/navigation/nav2_params_hybrid_derived.yaml
+  P=$WORK/p_${W}_${E}_${CW}.yaml
+  LOG=$WORK/log_${W}_${E}_${CW}.log
+  sed -e "s#use_sim_time: true#use_sim_time: false#g" \
+      -e "s#prior_map: \"\"#prior_map: \"$MAPS/$W.heightmap\"#g" \
+      -e "s#^      clearance_weight: [0-9.]* #      alternative_timeout: 8.0\n      clearance_weight: $CW #" \
+      "$SRC" > "$P"
+  if ! grep -q "clearance_weight: $CW " "$P"; then echo "가중치 치환 실패: $SRC" >&2; exit 1; fi
+
+  /opt/ros/jazzy/lib/tf2_ros/static_transform_publisher --frame-id map --child-frame-id odom \
+    > /dev/null 2>&1 & T1=$!
+  /opt/ros/jazzy/lib/tf2_ros/static_transform_publisher --x 2.0 --y 1.0 --yaw 1.5708 \
+    --frame-id odom --child-frame-id base_footprint > /dev/null 2>&1 & T2=$!
+  /opt/ros/jazzy/lib/nav2_planner/planner_server --ros-args --params-file "$P" > "$LOG" 2>&1 & PS=$!
+  for _ in $(seq 1 30); do
+    ros2 lifecycle get /planner_server 2>/dev/null | grep -q unconfigured && break; sleep 0.5
+  done
+  ros2 lifecycle set /planner_server configure > /dev/null 2>&1
+  ros2 lifecycle set /planner_server activate > /dev/null 2>&1
+  sleep 3
+  timeout 40 ros2 action send_goal /compute_path_to_pose nav2_msgs/action/ComputePathToPose \
+    "{goal: {header: {frame_id: map}, pose: {position: {x: 2.0, y: 10.0}, orientation: {w: 1.0}}}, planner_id: GridBased, use_start: false}" \
+    > /dev/null 2>&1
+  kill $PS $T1 $T2 2>/dev/null; sleep 1; kill -9 $PS $T1 $T2 2>/dev/null
+
+  python3 - "$LOG" "$W" "$E" "$CW" <<'PY' | tee -a "$OUT"
+import re, sys
+txt = open(sys.argv[1], errors="replace").read()
+w, e, cw = sys.argv[2:5]
+plan = re.search(r"경로 생성: C=([\d.]+) \(E=([\d.]+)Wh T=([\d.]+)s 전환=(\d+) 여유비용=([\d.]+)\).*?, ([\d.]+)s \|", txt)
+alt = re.search(r"대안\((.+?)\) C=([\d.]+) \(E=([\d.]+)Wh T=([\d.]+)s 전환=(\d+) 여유비용=([\d.]+)\)", txt)
+alt_none = re.search(r"대안\((.+?)\) 없음 \(([^,]+)", txt)
+if not plan:
+    fail = re.search(r"경로를 찾지 못했다 \(([^,]+)", txt)
+    print(f"{w}\t{e}\t{cw}\t계획 실패\t{fail.group(1) if fail else '?'}\t\t")
+    sys.exit()
+C, E, T, sw, clr, dt = plan.groups()
+choice = "비행" if int(sw) > 0 else "지상"
+if alt:
+    a = f"{alt.group(1)} C={alt.group(2)} E={alt.group(3)} T={alt.group(4)} 여유={alt.group(6)}"
+elif alt_none:
+    a = f"{alt_none.group(1)} 없음 ({alt_none.group(2)})"
+else:
+    a = "-"
+print(f"{w}\t{e}\t{cw}\t{choice}\tC={C} E={E} T={T} 여유={clr}\t{dt}\t{a}")
+PY
+done; done; done
+rm -rf "$WORK"
+echo "저장: $OUT"
