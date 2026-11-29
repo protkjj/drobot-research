@@ -327,10 +327,16 @@ pkill -f gz-sim; pkill -f ruby; pkill -f rviz2; pkill -f ros2
 
 ### 준비
 
+**새 패키지를 추가한 뒤에는 이미 열려 있는 터미널에서 `source install/setup.bash` 를 다시 하거나
+터미널을 새로 연다.** 2026-11-29: `drobot_nav2_plugins` 를 추가한 뒤 예전 터미널에서 launch 만
+다시 실행해 controller_server 가 `ModeAwareProgressChecker ... does not exist` 로 죽었다
+(그 터미널의 AMENT_PREFIX_PATH 에 새 패키지가 없었다).
+
 ```bash
 cd ~/drobot-research
 colcon build --symlink-install --packages-select drobot_msgs drobot_costmap_2_5d \
-  drobot_hybrid_planner drobot_description drobot_bringup drobot_controller drobot_mode_manager
+  drobot_nav2_plugins drobot_hybrid_planner drobot_description drobot_bringup \
+  drobot_controller drobot_mode_manager
 source install/setup.bash
 python3 tools/sdf_to_heightmap.py --check      # prior map 이 월드와 같은지 — 전부 '같음'
 mkdir -p dumps/1120
