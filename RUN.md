@@ -30,7 +30,8 @@ docker ps --filter name=drobot_ros2
 ./sync.sh build
 ```
 
-**`Summary: 8 packages finished` 를 확인할 것.** 8개가 아니면 반영 안 된 패키지가 있다.
+**`Summary: 10 packages finished` 를 확인할 것.** 10개가 아니면 반영 안 된 패키지가 있다
+(2026-11-29 부터 10개 — `drobot_nav2_plugins`·`drobot_controller` 를 빌드 목록에 넣었다).
 
 ---
 
@@ -423,6 +424,46 @@ grep -E "ElevationHeightLayer|비행 고도|prior_map 적용|레이어가 없다
 | 12 | 바닥 기울기 | floor.txt | `roll` 이 +1.36° 근처, `높이 어긋남` 이 1 cm 이내면 기울기가 원인 (그러면 URDF 좌우 바퀴 높이를 맞춘다) |
 
 `dumps/1120/` 을 통째로 넘겨주면 나머지는 거기서 확인한다.
+
+## 3-D. 추정 에너지 세트와 상황별 맵 (2026-11-29)
+
+실기체 실측이 없어 에너지 값을 문헌·물리식으로 추정했다. 세트가 둘이다.
+
+| 세트 | 기체 | 주행 / 비행 | 가중치 | 날아 넘기 시작하는 우회 |
+|---|---|---|---|---|
+| `estimated_v1` (주) | v1 — 6.5 kg, 16 인치 x 4 | 33 W / 1025 W | 0.39 / 0.20 / 0.41 | 약 52 m |
+| `estimated_v0` | v0 — 3.2 kg, 8 인치 x 4 | 29 W / 725 W | 0.44 / 0.20 / 0.36 | 약 47 m |
+
+근거와 결과는 `documents/reports/에너지 추정값과 가중치 튜닝 결과.md`.
+**시뮬 모델(URDF)과 footprint 는 두 세트 모두 v0 형상이다** — v1 URDF 는 아직 없다.
+`default`·`derived` 세트의 값은 근거 없는 자리값이다.
+
+상황별 맵 6개는 `scn_open` · `scn_short_detour` · `scn_blocked` · `scn_mixed` · `scn_loop` · `scn_tall` 이다.
+정의는 `benchmark/four_planner_lab/scenario_defs.py` 한 곳에 있고, 월드는 거기서 만든다.
+
+```bash
+python3 benchmark/four_planner_lab/make_worlds.py     # worlds/scn_*.sdf
+python3 tools/sdf_to_heightmap.py                     # maps/scn_*.heightmap
+./sync.sh build                                       # 새 파일을 설치본에 넣는다
+```
+
+한 번 실행 (시뮬 + 변신·모드 관리자 + 목표 전송 + 기록 + 종료):
+
+```bash
+DROBOT_ENERGY=estimated_v1 DROBOT_LAUNCH_ARGS="use_prior_map:=true slam:=false" ./sync.sh run scn_mixed
+```
+
+- `DROBOT_LAUNCH_ARGS` 는 launch 에 그대로 넘어간다. 비행이 들어가는 맵은 `use_prior_map:=true slam:=false` 가 필요하다 (3-B, 3-C).
+- `slam:=false` 가 들어 있으면 mode_manager 에 `pause_slam_during_flight:=false` 가 자동으로 붙는다.
+- 없는 세트 이름을 주면 launch 가 바로 멈춘다 (예전에는 조용히 default 로 돌았다).
+- 결과는 `benchmark/results/sim_<월드>_<세트>.json`, 한 줄 요약은 `data/trial_summary.csv`.
+
+네 방식(로버 only · 드론 only · 최단거리 하이브리드 · 제안) 비교는 오프라인 계산이다:
+
+```bash
+python3 benchmark/four_planner_lab/scenarios.py /tmp/s.json estimated_v1
+python3 benchmark/four_planner_lab/tune_weights.py 33 1025 0.2      # 가중치 튜닝 다시 돌리기
+```
 
 ---
 
