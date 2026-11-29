@@ -161,3 +161,24 @@ def sample(seg: FlightSegment, dt: float = 0.05) -> list[Pose]:
     poses = [pose_at(seg, i * dt) for i in range(n)]
     poses.append(pose_at(seg, seg.total_time))      # 끝점은 반드시 포함
     return poses
+
+
+def landing_reset_pose(plan_xy, plan_yaw, measured, max_dist: float = 0.5):
+    """착륙 뒤 위치추정(EKF)을 다시 잡을 자세 — (x, y, yaw, 출처).
+
+    measured 는 재설정 시점의 /odom 측정 (x, y, yaw) 또는 None(없거나 낡음).
+    계획 착륙점에서 max_dist 안이면 측정값을, 아니면 계획값을 쓴다.
+
+    왜 측정값인가 — 2026-11-29 hard_corridor
+        착륙 뒤 로버로 변신하며 팔이 펴질 때 몸체가 42.5° → 36.2° 로 돌았다.
+        그런데 계획 방향(43°)으로 EKF 를 덮어써, 다시 켜진 카메라 점군이 6° 돌아간 채
+        찍혀 마지막 방의 벽이 지도에 비스듬히 하나 더 생겼다.
+    왜 거리 검사인가
+        시뮬의 /odom 은 Gazebo 정답이라 착륙점과 같다. 실기체의 바퀴 odom 은 비행을
+        모르니 이륙점에 그대로 있다 — 그때는 계획값이 낫다.
+    """
+    if measured is not None:
+        mx, my, myaw = measured
+        if math.hypot(mx - plan_xy[0], my - plan_xy[1]) <= max_dist:
+            return mx, my, myaw, "측정"
+    return plan_xy[0], plan_xy[1], plan_yaw, "계획"
