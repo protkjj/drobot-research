@@ -81,6 +81,19 @@ nav_msgs::msg::Path densifyPath(
 /// benchmark/planners/smoothing.py 는 처음부터 모드별 구간으로 나눠 스무딩한다.
 size_t sameModeRunEnd(const std::vector<Waypoint> & path, size_t i);
 
+/// 경로에서 로봇의 지금 위치에 가장 가까운 점의 인덱스 — 그 앞은 잘라낸다.
+///
+/// 계획은 '계획을 시작한 때의 위치' 에서 출발하는데, 큰 맵에서는 계획에 3~5 s 가 걸려
+/// 그동안 로봇이 1~1.5 m 를 더 간다. 컨트롤러(RotationShim)는 경로 앞에서부터 로봇과
+/// 1 m 이상 떨어진 첫 점을 방향 기준으로 삼아, 그 점이 로봇 뒤에 잡히면 제자리에서
+/// 180° 돌았다가 다음 경로에 다시 돌아왔다 (2026-11-29 medium_corridor, 8 쌍).
+///
+/// 지상 구간(z == 0)의 앞쪽 max_search_m 안에서만 찾는다. 가장 가까운 점이 max_offset_m
+/// 보다 멀면(로봇이 경로에서 크게 벗어났으면) 0 을 돌려준다 — 자르지 않는다.
+size_t robotStartIndex(
+  const nav_msgs::msg::Path & path, double rx, double ry,
+  double max_search_m = 4.0, double max_offset_m = 1.0);
+
 
 class HybridAStarPlanner : public nav2_core::GlobalPlanner
 {

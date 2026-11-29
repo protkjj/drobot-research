@@ -20,6 +20,7 @@
 using drobot_hybrid_planner::AIR;
 using drobot_hybrid_planner::densifyPath;
 using drobot_hybrid_planner::GROUND;
+using drobot_hybrid_planner::robotStartIndex;
 using drobot_hybrid_planner::sameModeRunEnd;
 using drobot_hybrid_planner::Waypoint;
 
@@ -120,4 +121,49 @@ TEST(PathMsg, SmoothingRunStopsAtModeSwitch)
   EXPECT_EQ(sameModeRunEnd(wps, 4), 5u);
   EXPECT_EQ(sameModeRunEnd(wps, 6), 7u);
   EXPECT_EQ(sameModeRunEnd(wps, 7), 7u);
+}
+
+
+// 경로 앞을 로봇의 지금 위치에서 자른다 — 2026-11-29 medium_corridor: 계획이 4~5 s 걸려
+// 경로 시작이 로봇 1.4 m 뒤에 있었고, 컨트롤러가 뒤쪽 점을 보고 제자리에서 180° 돌았다.
+namespace
+{
+nav_msgs::msg::Path straightPath(double y0, double y1, double z = 0.0)
+{
+  const std::vector<Waypoint> wps = {{2.0, y0, z, z > 0.0 ? AIR : GROUND},
+    {2.0, y1, z, z > 0.0 ? AIR : GROUND}};
+  return densifyPath(wps, kStep, std_msgs::msg::Header{});
+}
+}  // namespace
+
+TEST(PathMsg, TrimToRobotWhenPlanIsStale)
+{
+  const auto p = straightPath(1.0, 9.0);                    // 0.05 m 간격
+  const size_t k = robotStartIndex(p, 2.0, 2.4);             // 로봇은 1.4 m 앞에 있다
+  EXPECT_NEAR(p.poses[k].pose.position.y, 2.4, kStep / 2 + 1e-9);
+}
+
+TEST(PathMsg, NoTrimWhenRobotIsAtStart)
+{
+  const auto p = straightPath(1.0, 9.0);
+  EXPECT_EQ(robotStartIndex(p, 2.0, 1.0), 0u);
+}
+
+TEST(PathMsg, NoTrimWhenRobotIsFarFromPath)
+{
+  // 1 m 넘게 벗어나 있으면 엉뚱한 곳을 자르지 않는다
+  const auto p = straightPath(1.0, 9.0);
+  EXPECT_EQ(robotStartIndex(p, 3.5, 3.0), 0u);
+}
+
+TEST(PathMsg, TrimSearchStopsAtFlight)
+{
+  // 비행 구간 점은 보지 않는다 — 공중 경로 위에 있는 칸으로 잘라 이륙을 건너뛰면 안 된다
+  std::vector<Waypoint> wps = {
+    {2.0, 1.0, 0.0, GROUND}, {2.0, 1.5, 0.0, GROUND},
+    {2.0, 1.5, 0.8, AIR}, {2.0, 4.0, 0.8, AIR}};
+  const auto p = densifyPath(wps, kStep, std_msgs::msg::Header{});
+  const size_t k = robotStartIndex(p, 2.0, 3.0);
+  EXPECT_LE(p.poses[k].pose.position.y, 1.5 + 1e-9);
+  EXPECT_NEAR(p.poses[k].pose.position.z, 0.0, 1e-9);
 }

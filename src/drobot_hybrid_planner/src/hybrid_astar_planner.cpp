@@ -92,6 +92,31 @@ nav2_costmap_2d::Costmap2D * findLayerGrid(
 }  // namespace
 
 
+size_t robotStartIndex(
+  const nav_msgs::msg::Path & path, double rx, double ry,
+  double max_search_m, double max_offset_m)
+{
+  size_t best = 0;
+  double best_d = std::numeric_limits<double>::infinity();
+  double along = 0.0;
+  for (size_t k = 0; k < path.poses.size(); ++k) {
+    const auto & p = path.poses[k].pose.position;
+    if (p.z > 1e-6) {break;}   // 비행 구간부터는 보지 않는다
+    if (k > 0) {
+      const auto & q = path.poses[k - 1].pose.position;
+      along += std::hypot(p.x - q.x, p.y - q.y);
+      if (along > max_search_m) {break;}
+    }
+    const double d = std::hypot(p.x - rx, p.y - ry);
+    if (d < best_d) {
+      best_d = d;
+      best = k;
+    }
+  }
+  return best_d <= max_offset_m ? best : 0;
+}
+
+
 size_t sameModeRunEnd(const std::vector<Waypoint> & path, size_t i)
 {
   size_t j = i;
@@ -894,16 +919,34 @@ nav_msgs::msg::Path HybridAStarPlanner::createPlan(
   CostAccumulator final_acc;
   finalizePath(r, wps, final_cost, final_acc);
 
+  // 내보낼 경로 — 앞부분을 로봇의 지금 위치에서 자른다 (robotStartIndex 주석)
+  nav_msgs::msg::Path out_path = toPathMsg(wps, header);
+  size_t trimmed = 0;
+  double lag_m = 0.0;
+  geometry_msgs::msg::PoseStamped now_pose;
+  if (costmap_ros_ && costmap_ros_->getRobotPose(now_pose) && !out_path.poses.empty()) {
+    const double rx = now_pose.pose.position.x, ry = now_pose.pose.position.y;
+    const auto & s0 = out_path.poses.front().pose.position;
+    lag_m = std::hypot(s0.x - rx, s0.y - ry);
+    trimmed = robotStartIndex(out_path, rx, ry);
+    if (trimmed > 0 && trimmed + 1 < out_path.poses.size()) {
+      out_path.poses.erase(
+        out_path.poses.begin(), out_path.poses.begin() + static_cast<std::ptrdiff_t>(trimmed));
+    } else {
+      trimmed = 0;
+    }
+  }
+
   const double elapsed =
     duration_cast<duration<double>>(steady_clock::now() - t0).count();
 
   RCLCPP_INFO(
     logger_,
     "경로 생성: C=%.4f (E=%.3fWh T=%.1fs 전환=%d 여유비용=%.3f) | %zu 노드 확장, %zu 점, %.3fs | "
-    "고도 후보 %s",
+    "고도 후보 %s | 시작 뒤처짐 %.2f m, 앞 %zu 점 잘라냄",
     final_cost, final_acc.eTotal(), final_acc.time_s, final_acc.nSwitches(),
     final_acc.clearance_penalty,
-    r.n_expanded, wps.size(), elapsed, levelsText(spec_->airLevels()).c_str());
+    r.n_expanded, wps.size(), elapsed, levelsText(spec_->airLevels()).c_str(), lag_m, trimmed);
 
   // 탐색은 timeout 안에 끝나도 후처리가 늦으면 전체가 제약을 넘는다.
   // 조용히 넘어가면 실시간성 위반을 놓치므로 경고를 남긴다.
@@ -933,7 +976,7 @@ nav_msgs::msg::Path HybridAStarPlanner::createPlan(
     }
   }
 
-  last_path_ = toPathMsg(wps, header);
+  last_path_ = out_path;
   return last_path_;
 }
 
