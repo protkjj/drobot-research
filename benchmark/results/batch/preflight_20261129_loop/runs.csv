@@ -1,0 +1,2 @@
+world,planner,energy,repeat,attempts,result,success,duration_s,distance_m,takeoffs,total_energy_wh,ground_energy_wh,flight_energy_wh,planner_time_s,json
+scn_loop,rover_only,estimated_v1,1,1,succeeded,True,185.45,68.691,0,2.099,2.099,0.0,1.609,scn_loop__rover_only__estimated_v1__r01_a1.json

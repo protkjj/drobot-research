@@ -123,10 +123,13 @@ CLI 로 떨어지는 건 **정상**이다. 월드 이름에 `.` 이 있으면 RO
 ```bash
 docker exec -it drobot_ros2 bash -lc '
   source /opt/ros/jazzy/setup.bash && source /app/install/setup.bash
-  ros2 run drobot_experiments record_run --world base_map_h0.5 \
+  ros2 run drobot_experiments record_run --world base_map_h0.5 --energy derived \
     --out /app/benchmark/results/sim_run.json
 '
 ```
+
+`--energy` 에는 시뮬을 띄울 때 쓴 에너지 세트 이름을 준다 (`./sync.sh run` 은 `DROBOT_ENERGY` 를
+알아서 넘긴다). 안 주면 요약의 에너지 칸이 빈다.
 
 최대 180초. 끝나면 요약이 나온다.
 
@@ -137,11 +140,23 @@ docker exec -it drobot_ros2 bash -lc '
 전환 계획 N점 (계획 N건 중 N건에 전환점 있음)
 실제 수행 이륙 N회 · 상태 전이 GROUND -> TAKING_OFF -> ...
 결과 succeeded / aborted / timeout
+모델 에너지 [derived] 지상 X Wh (N m) · 비행 Y Wh (N회, N m @ 고도) · 합 Z Wh  (측정 아님)
 요약 추가 -> /app/data/trial_summary.csv
 ```
 
 **계획과 실행은 다르다.** `전환 계획` 은 플래너가 낸 것, `실제 수행` 은
 mode_manager 가 한 것이다. 둘이 어긋나면 그 자체가 결과다.
+
+**에너지 칸은 모델 값이다 — 측정이 아니다** (2026-11-29). `trial_summary.csv` 의
+`total_energy_wh` · `ground_energy_wh` · `flight_energy_wh` 는 플래너의 에너지 모델
+(`energy_params*.yaml`)을 계획이 아니라 **실제로 간 궤적**에 적용한 값이다.
+
+- 지상 = 주행 Wh/m × odom 누적 길이 (비행으로 건너뛴 거리는 뺀다)
+- 비행 = 실제로 수행한 비행마다 이륙 + 착륙 + 고도 항 × 2 + 비행 Wh/m × 뛴 거리.
+  **이륙하지 않았으면 0 이다** — 계획에 비행이 스쳐 갔어도 (예전에는 그 계획값이 찍혔다).
+- 세트 이름이 없는 옛 기록은 `trial_summary.py <json> --energy <세트>` 로 세트를 알려 주면 계산한다.
+  기록만 다시 계산해 보려면 `python3 src/drobot_experiments/drobot_experiments/executed_energy.py <json> --energy <세트>`.
+- 계산과 플래너 계획값의 차이는 `executed_energy.py` 머리말에 있다 (ground effect 배수 없음 등).
 
 ### 종료
 
@@ -438,8 +453,11 @@ grep -E "ElevationHeightLayer|비행 고도|prior_map 적용|레이어가 없다
 **시뮬 모델(URDF)과 footprint 는 두 세트 모두 v0 형상이다** — v1 URDF 는 아직 없다.
 `default`·`derived` 세트의 값은 근거 없는 자리값이다.
 
-상황별 맵 6개는 `scn_open` · `scn_short_detour` · `scn_blocked` · `scn_mixed` · `scn_loop` · `scn_tall` 이다.
-정의는 `benchmark/four_planner_lab/scenario_defs.py` 한 곳에 있고, 월드는 거기서 만든다.
+상황별 맵은 `scn_*` 여덟 개다. 정의는 `benchmark/four_planner_lab/scenario_defs.py` 한 곳에 있고, 월드는 거기서 만든다.
+
+- 본실험 여섯 맵 (`MAIN_SET`): `scn_open` · `scn_detour` · `scn_blocked` · `scn_mixed_wide` · `scn_loop` · `scn_tall`
+- 본실험에서 뺀 두 맵: `scn_short_detour` · `scn_mixed` — 우회가 0.5 m 쯤 길 뿐이라 최단거리 방식의 선택이
+  격자 오차에 걸린다 (3-F). `scn_detour` · `scn_mixed_wide` 가 같은 구성을 10 m 폭 방으로 넓힌 것이다.
 
 ```bash
 python3 benchmark/four_planner_lab/make_worlds.py     # worlds/scn_*.sdf
@@ -456,14 +474,109 @@ DROBOT_ENERGY=estimated_v1 DROBOT_LAUNCH_ARGS="use_prior_map:=true slam:=false" 
 - `DROBOT_LAUNCH_ARGS` 는 launch 에 그대로 넘어간다. 비행이 들어가는 맵은 `use_prior_map:=true slam:=false` 가 필요하다 (3-B, 3-C).
 - `slam:=false` 가 들어 있으면 mode_manager 에 `pause_slam_during_flight:=false` 가 자동으로 붙는다.
 - 없는 세트 이름을 주면 launch 가 바로 멈춘다 (예전에는 조용히 default 로 돌았다).
-- 결과는 `benchmark/results/sim_<월드>_<세트>.json`, 한 줄 요약은 `data/trial_summary.csv`.
+- 결과는 `benchmark/results/sim_<월드>_<세트>.json` (돌릴 때마다 덮어쓴다), 한 줄 요약은 `data/trial_summary.csv`.
+  요약의 에너지 세 칸은 그 세트의 계수로 매긴 실행 에너지다 (모델 값, 3 절).
+- 결과와 요약을 다른 곳에 두려면: `DROBOT_RUN_JSON=<경로>` (결과 JSON), `DROBOT_RUN_SUMMARY=<저장소 기준 경로>`
+  (요약 CSV — 빈 값이면 남기지 않는다). 시험 삼아 돌릴 때 팀 기록(`data/trial_summary.csv`)에 섞이지 않게 한다.
 
-네 방식(로버 only · 드론 only · 최단거리 하이브리드 · 제안) 비교는 오프라인 계산이다:
+네 방식(로버 only · 드론 only · 최단거리 하이브리드 · 제안)을 실제 플래너로 견주는 법은 3-F 에 있다.
+아래는 Python 모델로 하는 빠른 계산이다 (가중치 튜닝·맵 설계용. 실제 플래너와 넘는 높이·비행 구간 제약·경로 여유가 다르다):
 
 ```bash
 python3 benchmark/four_planner_lab/scenarios.py /tmp/s.json estimated_v1
 python3 benchmark/four_planner_lab/tune_weights.py 33 1025 0.2      # 가중치 튜닝 다시 돌리기
 ```
+
+## 3-E. 반복 실행과 집계 (2026-11-29)
+
+같은 조합을 여러 번 돌려 평균·편차를 낼 때는 `tools/run_batch.py` 를 쓴다. 월드 × 플래너(방식) × 에너지 세트 ×
+반복을 `./sync.sh run` 으로 차례로 돌리고 (시뮬은 한 번에 하나, 항상 headless), 끝나면 `./sync.sh stop` 까지 한다.
+
+```bash
+tools/run_batch.py --worlds scn_short_detour scn_blocked --energy estimated_v1 --repeats 5
+tools/run_batch.py --worlds scn_mixed --energy estimated_v1 estimated_v0 --repeats 3 \
+    --out benchmark/results/batch/mixed_v1_v0
+tools/run_batch.py --worlds scn_mixed --planners proposed rover_only shortest_hybrid --repeats 3
+```
+
+- launch 인자는 기본이 `use_prior_map:=true slam:=false` 다. 바꾸려면 `--launch-args "..."`.
+- `--planners` 는 `./sync.sh run <world> <planner>` 의 둘째 인자다 (기본 `proposed`). 받는 이름은 `proposed` ·
+  `rover_only` · `drone_only` · `shortest_hybrid` · `smac2d` (3-F). 요약의 planner 열에도 같은 이름이
+  들어간다 (`./sync.sh run` 이 `record_run --planner` 로 넘긴다). **어느 방식이든 에너지는 그 실행을 띄운 에너지 세트로
+  매긴다** — 계획하는 법만 다르고 기체는 같다.
+- **기동 실패는 다시 시도한다** (`--retries`, 기본 2 번 더). Nav2 가 안 올라왔거나 (2 절의 `inactive`) 목표가
+  거부된 경우다. 실패한 시도는 숨기지 않고 센다 — `runs.csv` 의 `attempts`, `aggregate.csv` 의 `failed_attempts`,
+  끝에 찍는 한 줄. 실패한 시도의 출력과 `sim.log` 는 `logs/` 에 남는다 (다음 시도가 덮어쓰기 전에 챙긴다).
+  `aborted` · `timeout` 은 기동 실패가 아니라 실험 결과라 다시 돌리지 않는다.
+- 출력은 `--out` 아래에 모인다 (기본 `benchmark/results/batch/<시작 시각>/`). `benchmark/results/sim_*.json` 은 건드리지 않는다.
+
+  | 파일 | 내용 |
+  |---|---|
+  | `runs/<월드>__<플래너>__<세트>__r<반복>_a<시도>.json` | 시도마다의 기록 |
+  | `runs.csv` | 실행별 한 줄 — 월드, 플래너, 세트, 반복, 시도 횟수, 결과, 기록 시간, 거리, 실제 이륙 횟수, 에너지 세 칸, 첫 계획 시간 |
+  | `aggregate.csv` | 월드 × 플래너 × 세트 — n, 성공률, 시간·에너지의 평균과 표준편차 (성공한 실행만, 표준편차는 2 건부터) |
+  | `logs/` | 시도별 `./sync.sh` 출력, 시뮬 머신에서 돌렸으면 `sim.log` · `mode_manager.log` |
+  | `batch.json` | 어떻게 돌렸는지 (인자, 시각, 실패한 시도 수) |
+
+- **팀 실험 기록(`data/trial_summary.csv`)에는 따로 말하지 않으면 아무것도 덧붙이지 않는다.**
+  남기려면 `--summary team`, 다른 파일로 받으려면 `--summary <저장소 기준 경로>`.
+  나중에 넣으려면 컨테이너 안에서 플래너별로 `trial_summary.py <out>/runs/*__<플래너>__*.json --planner <플래너>` 를 돌린다.
+- 에너지 칸은 모델 값이다 (측정 아님, 3 절).
+- 실행 하나가 1~2 분이다. 그동안 컨테이너를 혼자 써야 한다 — `./sync.sh run` · `build` · `stop` 은 컨테이너 안의
+  `planner_server` 를 이름으로 전부 죽이므로 (ROS 도메인이 달라도) `tools/planner_sensitivity.sh` 같은
+  플래너 단독 실행과 겹치면 그쪽 결과가 깨진다. 2026-11-29 에 실제로 한 줄을 깼다.
+- 옵션 전체와 열의 뜻은 `tools/run_batch.py` 머리말에 있다.
+
+## 3-F. 비교 대상 — 같은 플래너에 제한만 건다 (2026-11-29)
+
+네 방식을 견줄 때 비교 대상은 다른 플래너가 아니라 **제안 방식과 같은 플래너(GridBased)에 값 한두 개를 덮어쓴 것**이다.
+지도·탐색·제어기가 같아서 차이가 방식에서만 나온다. 표는 `src/drobot_bringup/config/planner_variants.yaml` 한 곳이고,
+launch · `sync.sh` · `tools/planner_methods.sh` 가 같이 읽는다.
+
+| 이름 | 방식 | 덮어쓰는 값 |
+|---|---|---|
+| `proposed` | 제안 — 에너지·전환·시간 가중합을 줄인다 | 없음 |
+| `rover_only` | 날지 않는다. 지상 길이 막히면 경로 없음 | `modal: rover_detour` |
+| `drone_only` | 바퀴로 움직이지 않는다. 출발에서 떠서 목표에 내린다. 비행 한 구간 5 m 제약을 풀어 한 번에 난다 | `modal: drone_only`, `max_flight_segment: 0`, mode_manager `max_flight_distance: 1000` |
+| `shortest_hybrid` | 에너지를 보지 않고 가장 짧은 길. 거리 = 지상 + 비행 수평 + 이착륙 수직. 길이가 같으면 덜 나는 쪽 | `objective: distance` |
+| `smac2d` | Nav2 SMAC 2D — 다른 플래너, 다른 nav2 파일 (지금은 목표가 지도 밖이라 바로 중단된다) | — |
+
+- 어느 방식이든 에너지·시간은 **같은 에너지 세트**로 잰다. 최단거리도 거리로 고르고 에너지로 잰다.
+- 최단거리의 거리에는 경로 여유 비용을 더하지 않는다 (주행에만 붙는 항이라, 더하면 필요 이상으로 난다).
+  최소 여유·비행 구간 제약 같은 '갈 수 있나' 조건은 제안 방식과 같다.
+- 드론 only 의 5 m 제약을 푼 이유: 제약을 두면 5 m 마다 내렸다 다시 떠서 이착륙 에너지가 여러 번 붙는다.
+  비교 대상에 불리한 쪽으로 기운 비교가 된다.
+
+**Gazebo 에서**
+
+```bash
+DROBOT_ENERGY=estimated_v1 DROBOT_LAUNCH_ARGS="use_prior_map:=true slam:=false" ./sync.sh run scn_blocked rover_only
+tools/run_batch.py --worlds scn_blocked scn_loop --planners proposed rover_only drone_only shortest_hybrid --repeats 5
+```
+
+- 결과 파일은 `sim_<월드>_<방식>_<세트>.json` 이다. 제안 방식만 예전처럼 `sim_<월드>_<세트>.json`.
+- 모르는 방식 이름은 `sync.sh` 와 launch 가 멈춘다. 예전에는 `proposed` 가 아닌 이름을 전부 SMAC 2D 로 돌렸다.
+- 방식이 실제로 먹었는지는 planner_server 로그의 `설정 완료: modal=…, objective=…` 줄로 확인한다.
+- 2026-11-29 에 한 번씩 돌려 봤다 (`scn_blocked`, v1 세트): `rover_only` 는 경로가 없어 30 s 만에 aborted,
+  `drone_only` 는 18 m 를 한 번에 날아 succeeded (12.88 Wh), `shortest_hybrid` 는 비행 1회로 succeeded (4.20 Wh).
+  경로가 없는 실행은 기동 실패가 아니라 결과(aborted)로 기록된다.
+
+**Gazebo 없이 (플래너만)** — 컨테이너 안에서, 시뮬이 꺼져 있을 때
+
+```bash
+tools/planner_methods.sh                                   # 본실험 여섯 맵 x 네 방식, estimated_v1
+WORLDS="scn_blocked" METHODS="proposed shortest_hybrid" SET=estimated_v0 tools/planner_methods.sh
+```
+
+- prior map 위에서 계획 한 번을 뽑아 방식별 에너지·시간·거리를 표로 낸다. 조합 하나에 10 초쯤이고 결과는 매번 같다.
+- 표의 E 는 모든 방식에 같은 식으로 다시 매긴 값이다 (지면효과 배수 없음 — 실행 에너지와 같은 식, 3 절).
+  플래너 로그의 E 는 스무딩에 따라 지면효과 배수가 붙기도 빠지기도 해서 방식끼리 0.09 Wh 쯤 어긋난다.
+- **`경계` 가 붙은 맵은 최단거리와의 비교 근거로 쓰지 않는다.** 탐색이 8 방향 격자에서 최적이라 비스듬한 우회가
+  최대 8 % 길게 재어진다. 우회와 넘어가기의 길이 차가 그 안쪽이면, 스무딩하면 더 짧았을 우회 대신 넘어가기를 고른다.
+  2026-11-29 기준 `scn_short_detour` · `scn_mixed` 가 그렇다 — 우회는 0.55 m 길 뿐인데 넘어가기는 수직 1.6 m 를 더한다.
+  그래서 본실험에서는 이 둘 대신 `scn_detour` · `scn_mixed_wide` 를 쓴다 (3-D).
+- 출력은 `dumps/methods_<시각>.tsv` · `.json` 과 조합별 planner_server 로그다.
+- 아직 등록하지 않은 맵은 `MAPS_DIR=<prior map 폴더> START="x y" GOAL="x y" WORLDS=<이름>` 으로 시험한다.
 
 ---
 

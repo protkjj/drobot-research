@@ -1,0 +1,27 @@
+{
+  "started": "2026-11-29T17:54:39",
+  "finished": "2026-11-29T17:58:41",
+  "worlds": [
+    "scn_blocked"
+  ],
+  "planners": [
+    "rover_only",
+    "drone_only",
+    "shortest_hybrid"
+  ],
+  "energy": [
+    "estimated_v1"
+  ],
+  "repeats": 1,
+  "retries": 2,
+  "launch_args": "use_prior_map:=true slam:=false",
+  "summary": "none",
+  "run_timeout_s": 120.0,
+  "attempt_timeout_s": 540.0,
+  "runs_planned": 3,
+  "runs_done": 3,
+  "failed_attempts": 0,
+  "runs_retried": 0,
+  "runs_not_started": 0,
+  "interrupted": false
+}
