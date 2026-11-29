@@ -152,7 +152,14 @@ ProblemSpec::ProblemSpec(
   // 이착륙 고정비는 0 으로 본다 (하한이므로).
   const double ground = model_->cost(model_->groundMove(1.0));
   const double air = model_->cost(model_->airMoveHorizontal(1.0, 1e3));
-  unit_cost_min_ = allowFly() ? std::min(ground, air) : ground;
+  // DroneOnly 는 주행이 없으므로 비행 단가만 본다 (하한이 더 타이트해진다).
+  if (!allowFly()) {
+    unit_cost_min_ = ground;
+  } else if (!allowDrive()) {
+    unit_cost_min_ = air;
+  } else {
+    unit_cost_min_ = std::min(ground, air);
+  }
 
   // 경로 여유 지도. 플래너는 계획마다 다시 만든다 (createPlan).
   // 여유 비용은 0 이상이라 위 휴리스틱 하한은 그대로 admissible 하다.
@@ -536,8 +543,8 @@ void ProblemSpec::neighbors(const State & s, std::vector<Edge> & out) const
   const size_t n_nb = params_.allow_diagonal ? 8 : 4;
 
   if (s.mode == GROUND) {
-    // 1) 지상 이동
-    for (size_t i = 0; i < n_nb; ++i) {
+    // 1) 지상 이동 (DroneOnly 는 건너뛴다 — 바퀴로 움직이지 않는다)
+    for (size_t i = 0; allowDrive() && i < n_nb; ++i) {
       const int nx = static_cast<int>(s.mx) + nb[i].dx;
       const int ny = static_cast<int>(s.my) + nb[i].dy;
       if (nx < 0 || ny < 0) {continue;}
@@ -552,7 +559,7 @@ void ProblemSpec::neighbors(const State & s, std::vector<Edge> & out) const
       out.push_back(
         {{ux, uy, GROUND, 0}, groundEdge(s.mx, s.my, ux, uy, nb[i].k * res)});
     }
-    // 2) 이륙 — 어느 고도로 뜰지 여기서 정한다 (hybrid modal 에서만).
+    // 2) 이륙 — 어느 고도로 뜰지 여기서 정한다 (hybrid · drone_only modal 에서만).
     //    3D 에서 고도를 정하는 유일한 순간이다. 이후 비행 구간 내내 고정된다.
     if (allowFly() && takeoffOk(s.mx, s.my)) {
       for (size_t lv = 0; lv < air_levels_.size(); ++lv) {

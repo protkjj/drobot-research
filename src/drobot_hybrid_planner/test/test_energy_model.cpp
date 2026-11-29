@@ -32,6 +32,7 @@
 
 using drobot_hybrid_planner::CostAccumulator;
 using drobot_hybrid_planner::EnergyModel;
+using drobot_hybrid_planner::Objective;
 
 namespace
 {
@@ -357,6 +358,83 @@ TEST_F(EnergyModelTest, AccumulatorAdditionIsAssociative)
   EXPECT_NEAR(left.eTotal(), right.eTotal(), kTol);
 }
 
+
+// ---------------------------------------------------------------------------
+// 탐색 목적 (Objective, 2026-11-29) — 비교 대상 '최단거리 하이브리드'
+// ---------------------------------------------------------------------------
+TEST_F(EnergyModelTest, DefaultObjectiveIsEnergy)
+{
+  EXPECT_EQ(model_.objective(), Objective::Energy);
+}
+
+TEST_F(EnergyModelTest, DistanceObjectiveCostIsPathLength)
+{
+  // 주행 3 m → 이륙(고도 1.3 m) → 비행 2 m → 착륙
+  const double z = 1.3;
+  const CostAccumulator path =
+    model_.groundMove(3.0) + model_.takeoff(z) + model_.airMoveHorizontal(2.0, 0.8) +
+    model_.landing(z);
+  EXPECT_NEAR(path.dist_ground, 3.0, 1e-12);
+  EXPECT_NEAR(path.dist_air, 2.0, 1e-12);
+  EXPECT_NEAR(path.dist_vert, 2.0 * z, 1e-12);
+  const double energy_cost = model_.cost(path);
+
+  // 동률 깨기: 비행 2 m x 1 mm/m + 전환 2 회 x 1 mm
+  const double tie = 2.0 * 1e-3 + 2 * 1e-3;
+  EnergyModel m = model_;
+  m.setObjective(Objective::Distance);
+  EXPECT_NEAR(m.cost(path), 3.0 + 2.0 + 2.0 * z + tie, 1e-9);
+
+  // 목적을 바꿔도 쌓이는 에너지·시간은 같다 — 거리로 고르고 에너지로 잰다
+  const CostAccumulator again =
+    m.groundMove(3.0) + m.takeoff(z) + m.airMoveHorizontal(2.0, 0.8) + m.landing(z);
+  EXPECT_NEAR(again.eTotal(), path.eTotal(), 1e-12);
+  EXPECT_NEAR(again.time_s, path.time_s, 1e-12);
+
+  // 되돌리면 원래 비용
+  m.setObjective(Objective::Energy);
+  EXPECT_NEAR(m.cost(path), energy_cost, 1e-12);
+}
+
+TEST_F(EnergyModelTest, DistanceObjectiveIgnoresClearancePenalty)
+{
+  // 여유 페널티는 주행에만 붙는다. 거리 목적에 더하면 '벽 옆을 달리느니 난다' 가 되어
+  // 비교 대상이 필요 이상으로 난다 (Objective 주석). 제안 방식의 비용에는 그대로 들어간다.
+  CostAccumulator a = model_.groundMove(1.0);
+  const double energy_cost_plain = model_.cost(a);
+  a.clearance_penalty = 0.37;
+  EXPECT_NEAR(model_.cost(a), energy_cost_plain + 0.37, 1e-12);
+
+  EnergyModel m = model_;
+  m.setObjective(Objective::Distance);
+  EXPECT_NEAR(m.cost(a), 1.0, 1e-12);
+}
+
+TEST_F(EnergyModelTest, EqualLengthPathsPreferLessFlight)
+{
+  // 평지 2 m: 날면 0.8 m 를 오르내린 만큼(1.6 m) 길다 — 주행이 싸다.
+  EnergyModel m = model_;
+  m.setObjective(Objective::Distance);
+  const CostAccumulator drive = m.groundMove(2.0);
+  const CostAccumulator hop = m.takeoff(0.8) + m.airMoveHorizontal(2.0, 0.8) + m.landing(0.8);
+  EXPECT_LT(m.cost(drive), m.cost(hop));
+  EXPECT_NEAR(m.cost(hop) - m.cost(drive), 1.6 + 2.0 * 1e-3 + 2e-3, 1e-9);
+
+  // 같은 장애물을 넘을 때, 길게 나는 경로(1 m 주행 + 4 m 비행)와 짧게 나는 경로(3 m 주행 +
+  // 2 m 비행)는 길이가 같다. 짧게 나는 쪽을 고른다 — 그쪽이 에너지가 적다.
+  const CostAccumulator long_flight =
+    m.groundMove(1.0) + m.takeoff(0.8) + m.airMoveHorizontal(4.0, 0.8) + m.landing(0.8);
+  const CostAccumulator short_flight =
+    m.groundMove(3.0) + m.takeoff(0.8) + m.airMoveHorizontal(2.0, 0.8) + m.landing(0.8);
+  EXPECT_LT(m.cost(short_flight), m.cost(long_flight));
+  EXPECT_LT(short_flight.eTotal(), long_flight.eTotal());
+
+  // 동률 깨기는 실제 길이 차이를 뒤집지 못한다: 5 m 비행(5 mm + 2 mm)이 5 cm 우회보다 싸다
+  const CostAccumulator fly5 = m.takeoff(0.8) + m.airMoveHorizontal(5.0, 0.8) + m.landing(0.8);
+  const CostAccumulator detour = m.takeoff(0.8) + m.airMoveHorizontal(0.0, 0.8) + m.landing(0.8) +
+    m.groundMove(5.05);
+  EXPECT_LT(m.cost(fly5), m.cost(detour));
+}
 
 int main(int argc, char ** argv)
 {

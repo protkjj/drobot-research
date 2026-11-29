@@ -15,6 +15,7 @@
 #include <fstream>
 #include <limits>
 #include <queue>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 
@@ -244,11 +245,12 @@ void HybridAStarPlanner::configure(
   spec_params_.ceiling_height = getD(node, p + "ceiling_height", 2.5);
   spec_params_.rover_max_height = getD(node, p + "rover_traversable_max", 0.15);
 
-  // 이동 방식(modal). 세 modal 을 같은 비용 함수로 비교하기 위해
+  // 이동 방식(modal). modal 들을 같은 비용 함수로 비교하기 위해
   // 파라미터 하나로 갈아끼울 수 있게 둔다.
   //   rover_detour  우회      장애물을 피해 돌아간다
   //   rover_climb   밟고넘기   climb_mode.max_height 이하 장애물은 타고 넘는다
   //   hybrid        하이브리드  드론으로 전환해 날아 넘는다
+  //   drone_only    드론 only  바퀴로 움직이지 않는다 (출발에서 뜨고 목표에 내린다)
   modal_name_ = getS(node, p + "modal", modal_name_);
   if (modal_name_ == "rover_detour") {
     spec_params_.modal = Modal::RoverDetour;
@@ -256,11 +258,13 @@ void HybridAStarPlanner::configure(
     spec_params_.modal = Modal::RoverClimb;
   } else if (modal_name_ == "hybrid") {
     spec_params_.modal = Modal::Hybrid;
+  } else if (modal_name_ == "drone_only") {
+    spec_params_.modal = Modal::DroneOnly;
   } else {
     RCLCPP_WARN(
       logger_,
       "알 수 없는 modal '%s' — hybrid 로 처리한다. "
-      "가능한 값: rover_detour / rover_climb / hybrid",
+      "가능한 값: rover_detour / rover_climb / hybrid / drone_only",
       modal_name_.c_str());
     spec_params_.modal = Modal::Hybrid;
     modal_name_ = "hybrid";
@@ -268,6 +272,23 @@ void HybridAStarPlanner::configure(
 
   // 에너지 모델은 energy_model 네임스페이스 아래에서 읽는다
   energy_.configure(node, "energy_model");
+
+  // 탐색 목적 (energy_model.hpp 의 Objective). 에너지 세트와 별개인 '방식' 선택이다.
+  //   energy    제안 방식 — wE·E + wS·전환 + wT·T (기본)
+  //   distance  최단거리 — 지상 + 비행 수평 + 이착륙 수직 거리
+  // 모르는 값이면 멈춘다. 조용히 energy 로 돌면 비교 대상 실행이 제안 방식으로 기록된다.
+  // 아래에서 ProblemSpec 을 만들기 전에 정해야 한다 — 휴리스틱의 1 m 단가가 그 생성자에서
+  // cost() 로 계산된다.
+  objective_name_ = getS(node, p + "objective", objective_name_);
+  if (objective_name_ == "energy") {
+    energy_.setObjective(Objective::Energy);
+  } else if (objective_name_ == "distance") {
+    energy_.setObjective(Objective::Distance);
+  } else {
+    throw std::runtime_error(
+            "HybridAStarPlanner: 알 수 없는 objective '" + objective_name_ +
+            "' — 가능한 값: energy / distance");
+  }
 
   // 지형 소스 — 등급은 ElevationLayer 자체 격자에서, 충돌은 master 에서 읽는다
   // (LayerTerrainSource, COST_HEIGHT_CONTRACT.md 의 (b-0)).
@@ -343,11 +364,12 @@ void HybridAStarPlanner::configure(
 
   RCLCPP_INFO(
     logger_,
-    "HybridAStarPlanner '%s' 설정 완료: modal=%s, timeout=%.2fs, "
+    "HybridAStarPlanner '%s' 설정 완료: modal=%s, objective=%s, timeout=%.2fs, "
     "flight_clearance=%.2fm, z_max=%.2fm, 통과가능 h<=%.2fm, "
     "로버 통과높이<=%.2fm, 비행 1구간<=%.2fm(%u구간), corner_check=%s, 지형=%s, 착륙=%s, 비행=%s, "
     "여유>=%.2fm(이륙 %.2fm, 착륙 %.2fm, 비용 %.2f/m, %.1fm 까지), 비행 몸체 반경 %.2fm",
-    name_.c_str(), modal_name_.c_str(), timeout_s_, spec_params_.flight_clearance,
+    name_.c_str(), modal_name_.c_str(), objective_name_.c_str(), timeout_s_,
+    spec_params_.flight_clearance,
     spec_->zMax(), spec_->hLimit(), spec_->roverHLimit(),
     spec_params_.max_flight_distance, spec_->numFlightBins(),
     spec_params_.check_diagonal_corners ? "on" : "off",
@@ -1056,10 +1078,13 @@ nav_msgs::msg::Path HybridAStarPlanner::createPlan(
   RCLCPP_INFO(
     logger_,
     "경로 생성: C=%.4f (E=%.3fWh T=%.1fs 전환=%d 여유비용=%.3f) | %zu 노드 확장, %zu 점, %.3fs | "
-    "고도 후보 %s | 시작 뒤처짐 %.2f m, 앞 %zu 점 잘라냄",
+    "고도 후보 %s | 시작 뒤처짐 %.2f m, 앞 %zu 점 잘라냄 | "
+    "지상 %.2f m (%.3fWh) 비행 %.2f m (%.3fWh) 수직 %.2f m 전환에너지 %.3fWh",
     final_cost, final_acc.eTotal(), final_acc.time_s, final_acc.nSwitches(),
     final_acc.clearance_penalty,
-    r.n_expanded, wps.size(), elapsed, levelsText(spec_->airLevels()).c_str(), lag_m, trimmed);
+    r.n_expanded, wps.size(), elapsed, levelsText(spec_->airLevels()).c_str(), lag_m, trimmed,
+    final_acc.dist_ground, final_acc.e_ground, final_acc.dist_air, final_acc.eAir(),
+    final_acc.dist_vert, final_acc.e_switch);
 
   // 탐색은 timeout 안에 끝나도 후처리가 늦으면 전체가 제약을 넘는다.
   // 조용히 넘어가면 실시간성 위반을 놓치므로 경고를 남긴다.
@@ -1077,7 +1102,8 @@ nav_msgs::msg::Path HybridAStarPlanner::createPlan(
 
   // 목표가 바뀐 첫 계획에서만 대안을 잰다 (2 Hz 재계획마다 하면 계획 시간이 두 배다).
   const double gx = goal.pose.position.x, gy = goal.pose.position.y;
-  if (log_alternative_ && spec_->allowFly() &&
+  // 주행·비행을 둘 다 할 수 있는 modal 에서만 — 한쪽뿐이면 '반대 종류' 가 없다.
+  if (log_alternative_ && spec_->allowFly() && spec_->allowDrive() &&
     (!have_alt_goal_ || std::hypot(gx - alt_goal_x_, gy - alt_goal_y_) > 0.10))
   {
     const bool flies = std::any_of(
