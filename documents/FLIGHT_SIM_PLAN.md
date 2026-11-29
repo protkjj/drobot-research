@@ -127,7 +127,7 @@ gz 제어기는 **속도만** 맞추고 적분항이 없다. 위치를 붙잡는
 - `backends.py` `GzMulticopterBackend` — sim time 루프, 상태 끊김 시 제자리 하강, 착지 확인 뒤에만 모터 끄기
 - `mode_manager.py` — `backend: gz_multicopter` 연결, `/odom` → 상태(map 프레임 속도·기울기),
   map←odom TF 적용, 물리 비행 뒤에는 위치추정 재설정을 건너뛴다 (실제로 날아왔으니 EKF 가 이미 맞다)
-- `mode_switch_params.yaml` — 기본 `backend: "gz_multicopter"`
+- `mode_switch_params.yaml` — `backend` 옵션에 `gz_multicopter` (기본은 `sim` 유지, 켜기: `-p backend:=gz_multicopter`)
 - `rotors.xacro` — gz `velocityGain` 2.7 → 6 (아래 4)
 - `test/test_flight_controller.py` — 12개 (드리프트 외란, 경유점, 착륙 방향, 상자 윗면 착지,
   큰 외란 중단, 상태 끊김, 몸체 프레임, 넘침 없음). mode_manager 전체 58 통과
@@ -190,7 +190,7 @@ gz 제어기는 **속도만** 맞추고 적분항이 없다. 위치를 붙잡는
   `reference_power.yaml` 주석이 짐작한 280 W 보다도 크다)
 
 배선
-- `energy_logger`: `air_source: rotor_sim` (reference_power.yaml 기본) — `/joint_states` 로터 속도로
+- `energy_logger`: `air_source: rotor_sim` 옵션 (기본은 `reference` 유지, 켜기: `-p air_source:=rotor_sim`) — `/joint_states` 로터 속도로
   air 채널을 만들고 `/energy/air_power` (W, 20 Hz) 로 낸다. reference 합성은 노드 시계(sim time)로 적분
   (벽시계로는 RTF < 1 일 때 부풀려졌다). `/battery_state` serial 은 `SIM-ROTOR+REFERENCE`.
 - `mode_manager`: 비행 구간 동안 적분해 계획값과 나란히 찍는다.

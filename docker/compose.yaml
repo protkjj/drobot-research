@@ -24,6 +24,14 @@ services:
       # 선택이 잘못될 뿐이라 환경변수로 고정하면 된다 — 이미지 교체 불필요.
       - __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json
       - __GLX_VENDOR_LIBRARY_NAME=nvidia
+      # PRIME offload (2026-11-29, RTX 4070 SUPER 데스크탑).
+      # 모니터가 내장 GPU(AMD Raphael)에 꽂혀 있고 prime-select 가 on-demand 면 X 화면은
+      # amdgpu 가 그린다. 그 상태에서 GLX 를 nvidia 로 못박으면 RViz·Gazebo GUI 가
+      #     Failed to create an OpenGL context - BadValue
+      # 로 죽는다 (headless 는 화면이 없어 영향 없음). 이 변수로 NVIDIA 에 렌더를 넘긴다.
+      # NVIDIA 가 화면을 직접 그리는 머신에서는 아무 효과가 없다.
+      - __NV_PRIME_RENDER_OFFLOAD=1
+      - __VK_LAYER_NV_optimus=NVIDIA_only
     volumes:
       - /tmp/.X11-unix:/tmp/.X11-unix:ro
       - ../:/app
@@ -83,6 +91,14 @@ services:
       # 선택이 잘못될 뿐이라 환경변수로 고정하면 된다 — 이미지 교체 불필요.
       - __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json
       - __GLX_VENDOR_LIBRARY_NAME=nvidia
+      # PRIME offload (2026-11-29, RTX 4070 SUPER 데스크탑).
+      # 모니터가 내장 GPU(AMD Raphael)에 꽂혀 있고 prime-select 가 on-demand 면 X 화면은
+      # amdgpu 가 그린다. 그 상태에서 GLX 를 nvidia 로 못박으면 RViz·Gazebo GUI 가
+      #     Failed to create an OpenGL context - BadValue
+      # 로 죽는다 (headless 는 화면이 없어 영향 없음). 이 변수로 NVIDIA 에 렌더를 넘긴다.
+      # NVIDIA 가 화면을 직접 그리는 머신에서는 아무 효과가 없다.
+      - __NV_PRIME_RENDER_OFFLOAD=1
+      - __VK_LAYER_NV_optimus=NVIDIA_only
     volumes:
       - /tmp/.X11-unix:/tmp/.X11-unix:ro
       - ../:/app
