@@ -13,6 +13,8 @@
 #   ./sync.sh sim [world] [planner]   시뮬레이션 실행 (기본: medium_open proposed)
 #   ./sync.sh run <world> [planner]   시뮬레이션 + 목표 전송 + 궤적 기록 (포스터용)
 #       DROBOT_ENERGY=derived ./sync.sh run medium_open   <- 비행이 선택되는 세트
+#       DROBOT_ENERGY=estimated_v1 DROBOT_LAUNCH_ARGS="use_prior_map:=true slam:=false" \
+#         ./sync.sh run scn_mixed                         <- 추정 에너지 세트 + 상황별 맵 (RUN 3-D)
 #   ./sync.sh stop         시뮬레이션 종료
 #
 # 주의: 빌드와 시뮬레이션을 동시에 돌리지 않는다.
@@ -51,16 +53,56 @@ RSYNC_OPTS=(
   --exclude='.DS_Store' --exclude='.vscode'
   --exclude='benchmark/results/*.json'   # 용량 큰 원자료는 로컬에만
   # Git LFS 자산은 원격에서만 받는다 (git lfs pull).
-  # 로컬은 포인터(130B) 상태라 동기화하면 원격의 실제 파일을 덮어써 버린다.
+  # 로컬이 포인터(130B) 상태면 동기화할 때 원격의 실제 파일을 덮어써 버린다.
   # 실제로 이것 때문에 Gazebo 가 "Error parsing XML" 로 죽었다.
-  --exclude='src/drobot_description/worlds/'
   --exclude='src/drobot_description/models/'
   --exclude='src/drobot_description/meshes/'
+  #
+  # worlds/ 는 제외하지 않는다 (2026-10-01).
+  #   월드는 git 에 실파일로 들어 있고(5~14KB) 자주 고친다. 제외해 두면
+  #   맥북에서 월드를 고쳐 푸시해도 원격에 반영되지 않아, 고친 걸 시험한 게
+  #   아닌데 "안 고쳐졌다" 고 판단하게 된다. 실제로 ogre2 수정이 그렇게 묻혔다.
+  #   대신 아래 check_lfs_pointers() 가 포인터 상태면 동기화를 막는다.
 )
 
-PKGS="drobot_msgs drobot_hybrid_planner drobot_costmap_2_5d"
+# 빌드 대상. C++ 는 컴파일이 필요하고, Python 패키지도 한 번은 빌드해야
+# setup.py 의 entry_points 가 등록돼 ros2 run 으로 불린다
+# (--symlink-install 이라 이후 코드 수정은 재빌드 없이 반영된다).
+#
+# bringup·description 이 빠져 있어 런치/URDF 를 고쳐도 설치본에 반영되지
+# 않은 채로 시뮬을 돌린 적이 있다 (2026-10-01). 그러면 고친 걸 시험한 게
+# 아닌데 '안 고쳐졌다' 고 판단하게 된다. 그래서 둘 다 목록에 넣는다.
+#
+# nav2_plugins·controller 도 넣는다 (2026-11-29). nav2 params 가
+# drobot_nav2_plugins 의 ModeAwareController·ModeAwareProgressChecker 를 쓰고,
+# 변신 노드(transform_manager)는 drobot_controller 에 있다. 빠져 있으면 빌드는
+# 조용히 성공하고 시뮬에서 controller_server 가 플러그인을 못 찾는다 (RUN 3-C).
+PKGS="drobot_msgs drobot_hybrid_planner drobot_costmap_2_5d drobot_nav2_plugins \
+drobot_mode_manager drobot_experiments drobot_energy_model \
+drobot_bringup drobot_description drobot_controller"
+
+check_lfs_pointers() {
+  # LFS 포인터를 원격으로 밀면 원격의 실제 파일이 날아간다.
+  # 동기화 대상 중 포인터가 섞여 있으면 멈춘다.
+  local found=0
+  while IFS= read -r f; do
+    if head -c 40 "$f" 2>/dev/null | grep -q "version https://git-lfs"; then
+      echo "오류: LFS 포인터 상태의 파일이 있다 — $f" >&2
+      found=1
+    fi
+  done < <(find "$LOCAL_DIR/src/drobot_description/worlds" -name '*.sdf' 2>/dev/null)
+
+  if [ "$found" != 0 ]; then
+    echo "" >&2
+    echo "동기화하면 원격의 실제 월드 파일을 포인터로 덮어쓴다. 먼저 받아올 것:" >&2
+    echo "  git lfs pull" >&2
+    return 1
+  fi
+  return 0
+}
 
 do_sync() {
+  check_lfs_pointers || return 1
   echo "==> 동기화: $LOCAL_DIR -> $REMOTE:$REMOTE_DIR"
   rsync "${RSYNC_OPTS[@]}" "$LOCAL_DIR" "$REMOTE:$REMOTE_DIR"
 }
@@ -97,11 +139,17 @@ stop_sim() {
   #   Detected jump back in time. Clearing TF buffer.
   # 전 노드에서 이게 반복되면 TF 조회가 계속 실패하고, lifecycle manager 가
   # bt_navigator / planner_server 를 inactive 로 떨어뜨려 목표가 거부된다.
+  # mode_manager·record_run 도 끈다 — 런치 밖에서 따로 띄우는 노드라 예전엔 남았고,
+  # 다음 실행에서 관리자가 둘이 되어 /mode_state 와 순간이동이 엇갈렸다 (2026-10-02).
+  # start_goal_markers·static_transform_publisher·transform_manager·mode_switch_executor
+  # 도 끈다 (2026-11-29). 'ros2 launch' 를 -9 로 죽이면 자식 노드는 따라 죽지 않아서,
+  # 목록에 없던 start_goal_markers 가 띄울 때마다 하나씩 남았다 (9 번 띄워 7 개).
+  # slam:=false 의 map->odom 항등 TF 가 남으면 다음 SLAM 실행에 섞인다.
   # Gazebo(server+gui) + RViz + GPU 렌더링에 colcon 병렬 컴파일이 겹치면
   # 머신이 응답하지 않게 된다 (실제로 SSH 가 끊긴 적이 있다).
   echo "==> 시뮬레이션 종료 (빌드와 동시 실행 금지)"
   ssh "$REMOTE" "docker exec drobot_ros2 bash -c \
-    \"pkill -9 -f 'gz sim|ruby.*gz|rviz2|bridge_node|ros_gz|slam_toolbox|ekf_node|ros2 launch|robot_state_pub|controller_server|planner_server|bt_navigator|behavior_server|velocity_smoother|lifecycle_manager|waypoint_follower|smoother_server|map_server|amcl|component_container' 2>/dev/null\" || true"
+    \"pkill -9 -f 'gz sim|ruby.*gz|rviz2|bridge_node|ros_gz|slam_toolbox|ekf_node|ros2 launch|robot_state_pub|controller_server|planner_server|bt_navigator|behavior_server|velocity_smoother|lifecycle_manager|waypoint_follower|smoother_server|map_server|amcl|component_container|mode_manager|record_run|transform_manager|mode_switch_executor|static_transform_publisher|start_goal_markers' 2>/dev/null\" || true"
   sleep 2
 }
 
@@ -130,6 +178,46 @@ do_test() {
     '"
 }
 
+check_sim_args() {
+  local world="$1" planner="$2" mode="$3"
+  local ok=0
+
+  case "$world" in
+    -*) echo "오류: 월드 이름에 플래그가 들어왔다 ('$world')." >&2; ok=1 ;;
+  esac
+  case "$planner" in
+    smac2d|proposed) ;;
+    -*|"") echo "오류: 플래너 이름이 이상하다 ('$planner')." >&2; ok=1 ;;
+    *) echo "경고: 모르는 플래너 '$planner' (아는 것: smac2d proposed)" >&2 ;;
+  esac
+  case "$mode" in
+    headless|gui) ;;
+    *) echo "오류: mode 는 headless 또는 gui 여야 한다 ('$mode')." >&2; ok=1 ;;
+  esac
+
+  # 월드 파일이 로컬에 있는지 본다 (rsync 제외 대상이라 없을 수도 있다)
+  local wd="$LOCAL_DIR/src/drobot_description/worlds"
+  # ls 에 여러 경로를 주면 하나라도 없을 때 실패한다 — 있는지 하나씩 본다
+  local found=0
+  if [ -d "$wd" ]; then
+    for cand in "$wd/$world.sdf" "$wd"/*/"$world.sdf"; do
+      [ -f "$cand" ] && found=1 && break
+    done
+  fi
+  if [ "$ok" = 0 ] && [ -d "$wd" ] && [ "$found" = 0 ]; then
+    echo "경고: 로컬에 $world.sdf 가 없다 (원격에는 있을 수 있음)" >&2
+    echo "      있는 월드: $(ls "$wd"/*.sdf 2>/dev/null | xargs -n1 basename 2>/dev/null | sed 's/.sdf$//' | tr '\n' ' ')" >&2
+  fi
+
+  if [ "$ok" != 0 ]; then
+    echo "" >&2
+    echo "사용법: ./sync.sh sim <world> <planner> [gui]" >&2
+    echo "  에너지 세트는 환경변수다:  DROBOT_ENERGY=derived ./sync.sh sim base_map_h0.5 proposed" >&2
+    return 1
+  fi
+  return 0
+}
+
 do_sim() {
   # 시뮬레이션은 빌드가 끝난 뒤에만 띄운다.
   #
@@ -140,8 +228,23 @@ do_sim() {
   local world="${2:-medium_open}"
   local planner="${3:-proposed}"
   local mode="${4:-headless}"
+
+  # 인자는 위치 기반이다. 플래그를 주면 그게 월드 이름으로 들어가
+  # Gazebo 가 없는 월드를 열려다 조용히 실패한다 — 실제로 한 번 겪었다
+  # (world=--world 로 들어가 30분을 날렸다). 여기서 막는다.
+  check_sim_args "$world" "$planner" "$mode" || return 1
   ensure_container || return 1
-  local energy="${DROBOT_ENERGY:-default}"   # default | derived (§energy 인자)
+  local energy="${DROBOT_ENERGY:-default}"   # default | derived | estimated_v0 | estimated_v1 (§energy 인자)
+  # Gazebo 가 멈출 때 원인을 보려면 켠다. 로그가 길어져 기본은 꺼둔다.
+  #   DROBOT_GZ_VERBOSE=1 ./sync.sh sim base_map_h0.5 proposed
+  local gzv="${DROBOT_GZ_VERBOSE:+gz_verbose:=true}"
+  # 추가 launch 인자 (2026-11-29). 비행 실험에는 정답 높이맵(use_prior_map)과 SLAM 끄기(slam)가
+  # 필요한데 위치 인자에는 자리가 없어, 이 스크립트를 거치지 않고 직접 launch 하게 됐다.
+  #   DROBOT_LAUNCH_ARGS="use_prior_map:=true slam:=false" ./sync.sh sim scn_mixed proposed
+  local extra_launch="${DROBOT_LAUNCH_ARGS:-}"
+  case "$extra_launch" in
+    *\'*|*\"*) echo "오류: DROBOT_LAUNCH_ARGS 에 따옴표를 넣을 수 없다 ($extra_launch)" >&2; return 1 ;;
+  esac
 
   local gui_args=""
   local disp="-e DISPLAY=:0"
@@ -151,13 +254,25 @@ do_sim() {
     disp=""
   fi
 
-  echo "==> 시뮬레이션: world=$world planner=$planner energy=$energy mode=$mode"
-  ssh "$REMOTE" "docker exec -u \$(id -u):\$(id -g) $disp drobot_ros2 bash -lc '
+  echo "==> 시뮬레이션: world=$world planner=$planner energy=$energy mode=$mode${extra_launch:+ args=[$extra_launch]}"
+  # 시뮬레이션만은 -u 없이(컨테이너 기본 사용자 = root) 띄운다.
+  #
+  # 왜: -u \$(id -u):\$(id -g) 로 띄우면 Gazebo 가 로봇 스폰 직후
+  # ogre 렌더 컨텍스트 초기화에서 멈춘다 (/clock 부터 모든 토픽이 0).
+  # root 로 띄우면 같은 명령이 매번 성공한다 (3/3 vs 전부 실패).
+  # 그룹(video 44, render 992)·/dev/dri 권한·HOME 은 모두 정상인데도
+  # 그렇다. 메커니즘은 미규명이고 A 트랙 과제로 남긴다. 2026-10-01.
+  #
+  # 빌드는 그대로 -u 를 쓴다 — 산출물이 root 소유가 되면 안 된다.
+  ssh "$REMOTE" "docker exec $disp drobot_ros2 bash -lc '
       cd /app && source /opt/ros/jazzy/setup.bash && source install/setup.bash
       nohup ros2 launch drobot_bringup navigation.launch.py \
-        world:=$world planner:=$planner energy:=$energy robot_model:=primitives $gui_args \
+        world:=$world planner:=$planner energy:=$energy robot_model:=mesh $gui_args $gzv $extra_launch \
         > /app/sim.log 2>&1 &
-      echo \"launch 시작 — 로그: ~/drobot-research/sim.log\"
+      sleep 1
+      # 로그가 root 소유로 남으면 호스트에서 지울 수 없다
+      chown \$(stat -c %u:%g /app) /app/sim.log 2>/dev/null || true
+      echo \"launch 시작 — 로그: $REMOTE_DIR/sim.log\"
     '"
   echo "    확인이 끝나면 반드시: ./sync.sh stop"
 }
@@ -172,19 +287,68 @@ do_run() {
   local planner="${3:-proposed}"
   local energy="${DROBOT_ENERGY:-default}"
   local json="sim_${world}_${energy}.json"
+  # 재현 실험용 (선택): 목표를 직접 주거나 기록 시간을 늘린다.
+  #   DROBOT_RUN_GOAL="1.68 10.33" DROBOT_RUN_TIMEOUT=300 ./sync.sh run base_map_h0.5
+  local extra=""
+  [ -n "${DROBOT_RUN_GOAL:-}" ] && extra="$extra --goal $DROBOT_RUN_GOAL"
+  [ -n "${DROBOT_RUN_TIMEOUT:-}" ] && extra="$extra --timeout $DROBOT_RUN_TIMEOUT"
 
   ensure_container || return 1
   stop_sim
   do_sim "" "$world" "$planner" headless
 
-  echo "==> Nav2 기동 대기 (25초)"
-  sleep 25
+  # bt_navigator 가 실제로 active 가 될 때까지 기다린다 (최대 120초).
+  # 예전엔 25초 고정이었는데, 기동이 늦거나 실패하면 inactive 인 채로 목표를 보내
+  # 'Action server is inactive. Rejecting the goal.' 로 조용히 거부됐다.
+  echo "==> Nav2 기동 대기 (bt_navigator active 까지, 최대 120초)"
+  if ! ssh "$REMOTE" "docker exec drobot_ros2 bash -lc '
+      source /opt/ros/jazzy/setup.bash
+      for i in \$(seq 1 24); do
+        ros2 lifecycle get /bt_navigator 2>/dev/null | grep -q ^active && exit 0
+        sleep 5
+      done
+      exit 1
+    '"; then
+    echo "!! bt_navigator 가 active 가 아니다 — Nav2 기동 실패. sim.log 를 볼 것" >&2
+    stop_sim
+    return 1
+  fi
 
+  # 이착륙을 실제로 수행하려면 mode_manager 가 있어야 한다.
+  # 없으면 플래너가 비행을 계획해도 로봇은 이륙점에서 멈춘다.
+  # 변신 서비스 — mode_manager 가 이륙 직전·착륙 직후에 부른다 (RUN 3-B). 없어도 비행은 되지만
+  # 경고만 내고 암이 로버 자세 그대로 난다. 로그는 컨테이너 안 /tmp/transform_manager.log.
+  echo "==> transform_manager 기동"
+  ssh "$REMOTE" "docker exec -d drobot_ros2 bash -lc '
+      source /opt/ros/jazzy/setup.bash && source /app/install/setup.bash
+      ros2 run drobot_controller transform_manager > /tmp/transform_manager.log 2>&1
+    '"
+
+  # mode_manager 추가 인자. SLAM 을 끄고 띄웠으면(slam:=false) 비행 중 SLAM 정지도 끈다 —
+  # 켜 두면 없는 slam_toolbox 서비스를 부른다 (RUN 3-C).
+  local mm_args="${DROBOT_MM_ARGS:-}"
+  case " ${DROBOT_LAUNCH_ARGS:-} " in
+    *" slam:=false "*) mm_args="$mm_args -p pause_slam_during_flight:=false" ;;
+  esac
+
+  echo "==> mode_manager 기동${mm_args:+ ($mm_args)}"
+  ssh "$REMOTE" "docker exec -d drobot_ros2 bash -lc '
+      source /opt/ros/jazzy/setup.bash && source /app/install/setup.bash
+      ros2 run drobot_mode_manager mode_manager --ros-args \
+        --params-file /app/src/drobot_mode_manager/config/mode_switch_params.yaml \
+        -p use_sim_time:=true -p world:=$world $mm_args > /app/mode_manager.log 2>&1
+    '"
+
+  # record_run 도 시뮬과 같은 root 로 띄운다 (RUN 4-9).
+  # 예전엔 -u 로 띄웠는데 ROS(DDS)가 다른 사용자끼리 통신하지 못해서
+  # 토픽을 하나도 못 받고 목표도 bt_navigator 에 닿지 않았다 (2026-10-02).
+  # 결과 파일만 호스트 사용자에게 돌려준다.
   echo "==> 목표 전송 + 궤적 기록: $world"
-  ssh -t "$REMOTE" "docker exec -u \$(id -u):\$(id -g) drobot_ros2 bash -lc '
+  ssh -t "$REMOTE" "docker exec drobot_ros2 bash -lc '
       cd /app && source /opt/ros/jazzy/setup.bash && source install/setup.bash
       python3 src/drobot_experiments/drobot_experiments/record_run.py \
-        --world $world --out /app/$json
+        --world $world --out /app/$json $extra
+      chown \$(stat -c %u:%g /app) /app/$json /app/mode_manager.log 2>/dev/null || true
     '"
 
   echo "==> 결과 회수"

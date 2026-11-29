@@ -23,3 +23,12 @@ CLAUDE.md
 
 # 에디터 개인 설정
 .vscode/
+frames_*.pdf
+frames_*.gv
+
+# 시뮬 실행 산출물 (저장소에 넣지 않는다)
+sim.log
+mode_manager.log
+tmp.json
+/sim_*.json
+dumps/

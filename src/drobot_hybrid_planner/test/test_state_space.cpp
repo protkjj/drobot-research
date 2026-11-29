@@ -26,12 +26,14 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <queue>
 #include <set>
 #include <tuple>
 #include <vector>
 
+#include <nav2_costmap_2d/cost_values.hpp>
 #include <nav2_costmap_2d/costmap_2d.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
@@ -42,6 +44,7 @@ using drobot_hybrid_planner::AIR;
 using drobot_hybrid_planner::CostmapTerrainSource;
 using drobot_hybrid_planner::EnergyModel;
 using drobot_hybrid_planner::GROUND;
+using drobot_hybrid_planner::LayerTerrainSource;
 using drobot_hybrid_planner::Modal;
 using drobot_hybrid_planner::ProblemSpec;
 using drobot_hybrid_planner::State;
@@ -346,6 +349,685 @@ TEST_F(StateSpaceTest, ChoosesHigherAltitudeWhenLowestIsNotEnough)
   EXPECT_TRUE(crossed) << "높은 고도를 골라서라도 넘어야 한다";
 }
 
+
+// ---------------------------------------------------------------------------
+// LayerTerrainSource — 지형은 등급 격자, 충돌은 master (COST_HEIGHT_CONTRACT.md (b-0))
+//
+// master 에는 inflation 이 섞여 있다. CostmapTerrainSource 는 그 값을 지형으로
+// 읽어 벽 옆 빈 바닥을 fly_over 로 봤다. LayerTerrainSource 는 지형을 등급
+// 격자(ElevationLayer 자체 격자)에서 읽고, master 는 충돌(253·254)에만 쓴다.
+//
+// 맵: 등급 격자는 벽 왼쪽이 관측된 평지, 벽 열이 fly_over, 벽 오른쪽이 미관측.
+//     카메라가 장애물 앞면만 보고 그 뒤(윗면)는 못 본 상황과 같다.
+// ---------------------------------------------------------------------------
+class LayerTerrainTest : public StateSpaceTest
+{
+protected:
+  void SetUp() override
+  {
+    StateSpaceTest::SetUp();
+    grade_ = std::make_unique<nav2_costmap_2d::Costmap2D>(
+      kNx, kNy, kRes, 0.0, 0.0, nav2_costmap_2d::NO_INFORMATION);
+    master_ = std::make_unique<nav2_costmap_2d::Costmap2D>(
+      kNx, kNy, kRes, 0.0, 0.0, kCostFree);
+    for (unsigned int my = 0; my < kNy; ++my) {
+      for (unsigned int mx = 0; mx < kWallX; ++mx) {
+        grade_->setCost(mx, my, kCostFree);
+      }
+      grade_->setCost(kWallX, my, kCostFlyOver);
+      master_->setCost(kWallX, my, kCostFlyOver);
+    }
+    layer_terrain_ = std::make_shared<LayerTerrainSource>(
+      grade_.get(), master_.get(), CostmapTerrainSource::Config{});
+  }
+
+  /// master 값을 바꾼 '뒤에' 불러야 한다 (비행 고도 후보를 생성 시점에 만든다).
+  ProblemSpec makeLayerSpec(Modal modal, bool land_only_on_observed = true) const
+  {
+    ProblemSpec::Params p;
+    p.flight_clearance = 0.8;
+    p.ceiling_height = 2.5;
+    p.modal = modal;
+    p.land_only_on_observed = land_only_on_observed;
+    return ProblemSpec(master_.get(), layer_terrain_, &model_, p);
+  }
+
+  std::unique_ptr<nav2_costmap_2d::Costmap2D> grade_;
+  std::unique_ptr<nav2_costmap_2d::Costmap2D> master_;
+  std::shared_ptr<TerrainSource> layer_terrain_;
+};
+
+TEST_F(LayerTerrainTest, InflationIsNotReadAsTerrain)
+{
+  // 벽 왼쪽 칸에 inflation 180 이 쌓였다. 등급 격자에서는 평지다.
+  const unsigned int mx = kWallX - 3;
+  master_->setCost(mx, kMidY, 180);
+
+  const ProblemSpec spec = makeLayerSpec(Modal::Hybrid);
+  EXPECT_NEAR(spec.terrain(mx, kMidY), 0.0, 1e-9);
+  EXPECT_TRUE(spec.groundOk(mx, kMidY));
+
+  // 대조군 — master 에서 등급을 읽는 예전 방식은 같은 칸을 0.60 m 장애물로 본다.
+  // 이게 통과해야 위 단언이 '차이를 잡아내는' 테스트다.
+  ProblemSpec::Params p;
+  p.modal = Modal::Hybrid;
+  const ProblemSpec old_spec(
+    master_.get(),
+    std::make_shared<CostmapTerrainSource>(master_.get(), CostmapTerrainSource::Config{}),
+    &model_, p);
+  EXPECT_NEAR(old_spec.terrain(mx, kMidY), 0.60, 1e-9);
+  EXPECT_FALSE(old_spec.groundOk(mx, kMidY));
+}
+
+TEST_F(LayerTerrainTest, FootprintCollisionBlocksEveryModal)
+{
+  // 내접(253) — 로봇 중심이 여기 오면 footprint 가 장애물과 겹친다.
+  // 밟고넘기도 막혀야 한다 (예전 방식은 0.60 m 로 읽어 '밟고 넘을 수 있다' 고 했다).
+  const unsigned int mx = kWallX - 1;
+  master_->setCost(mx, kMidY, nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE);
+
+  for (const Modal m : {Modal::RoverDetour, Modal::RoverClimb, Modal::Hybrid}) {
+    const ProblemSpec spec = makeLayerSpec(m);
+    EXPECT_FALSE(spec.groundOk(mx, kMidY)) << "modal " << static_cast<int>(m);
+  }
+  EXPECT_TRUE(makeLayerSpec(Modal::Hybrid).groundOk(mx - 1, kMidY)) << "옆 칸은 영향 없다";
+}
+
+TEST_F(LayerTerrainTest, LethalInMasterBlocksFlightToo)
+{
+  // 등급 격자는 평지로 봤지만 다른 레이어(LiDAR)가 LETHAL 로 막았다.
+  // 높이를 모르므로 지상도 비행도 안 된다.
+  const unsigned int mx = kWallX - 2;
+  master_->setCost(mx, kMidY, nav2_costmap_2d::LETHAL_OBSTACLE);
+
+  const ProblemSpec spec = makeLayerSpec(Modal::Hybrid);
+  EXPECT_FALSE(spec.groundOk(mx, kMidY));
+  EXPECT_EQ(lowestUsableLevel(spec, mx, kMidY), -1) << "LETHAL 위로 비행 계획이 나오면 안 된다";
+}
+
+TEST_F(LayerTerrainTest, UnknownInMasterIsNotCollision)
+{
+  // 순정 플래너의 allow_unknown 과 같은 의미 — 미탐색은 충돌이 아니다.
+  master_->setCost(1, kMidY, nav2_costmap_2d::NO_INFORMATION);
+  const ProblemSpec spec = makeLayerSpec(Modal::Hybrid);
+  EXPECT_TRUE(spec.groundOk(1, kMidY));
+}
+
+TEST_F(LayerTerrainTest, UnobservedIsDrivableButNotLandable)
+{
+  // 벽 오른쪽은 미관측 — 카메라가 못 본 장애물 윗면과 같은 상황.
+  const unsigned int mx = kWallX + 3;
+  const ProblemSpec spec = makeLayerSpec(Modal::Hybrid);
+
+  ASSERT_FALSE(layer_terrain_->observed(mx, kMidY));
+  EXPECT_TRUE(spec.groundOk(mx, kMidY)) << "주행은 낙관 — 가 보면 보인다";
+  EXPECT_FALSE(spec.landingOk(mx, kMidY)) << "착륙은 보수 — 못 본 곳에 내려앉지 않는다";
+  EXPECT_TRUE(spec.landingOk(1, kMidY)) << "본 평지에는 착륙한다";
+
+  const State above{mx, kMidY, AIR, 0};
+  const State below{mx, kMidY, GROUND, 0};
+  EXPECT_FALSE(hasTransition(spec, above, below));
+
+  // 끄면 예전처럼 어디든 착륙한다 (대조군)
+  const ProblemSpec loose = makeLayerSpec(Modal::Hybrid, false);
+  EXPECT_TRUE(loose.landingOk(mx, kMidY));
+  EXPECT_TRUE(hasTransition(loose, above, below));
+}
+
+
+// ---------------------------------------------------------------------------
+// 비행 한 구간 거리 제약 (max_flight_segment, 인터페이스 규약 SSOT 5.0 m)
+// ---------------------------------------------------------------------------
+// 제약이 없으면 derived 에너지 세트에서 출발점부터 목표까지 9 m 를 한 번에
+// 날았다 (mode_manager 가 '1회 비행거리 초과' 경고). 아래가 그 회귀를 막는다.
+TEST_F(StateSpaceTest, FlightSegmentLimitBlocksLongCrossing)
+{
+  // 폭 1.0 m (x 10~29) fly_over 띠. 건너려면 x=9 에서 떠 x=30 에 내려야 한다:
+  // 21 칸 x 0.05 m = 1.05 m 비행.
+  nav2_costmap_2d::Costmap2D band(kNx, kNy, kRes, 0.0, 0.0, kCostFree);
+  for (unsigned int my = 0; my < kNy; ++my) {
+    for (unsigned int mx = 10; mx < 30; ++mx) {
+      band.setCost(mx, my, kCostFlyOver);
+    }
+  }
+  auto terrain = std::make_shared<CostmapTerrainSource>(&band, CostmapTerrainSource::Config{});
+
+  const auto crosses = [&](double max_flight) {
+      ProblemSpec::Params p;
+      p.modal = Modal::Hybrid;
+      p.max_flight_distance = max_flight;
+      const ProblemSpec spec(&band, terrain, &model_, p);
+      const auto seen = reachable(spec, State{1, kMidY, GROUND, 0});
+      return std::any_of(
+        seen.begin(), seen.end(), [](const auto & k) {
+          return std::get<0>(k) >= 30 && std::get<2>(k) == GROUND;
+        });
+    };
+  EXPECT_FALSE(crosses(0.5)) << "0.5 m 제한으로 1.05 m 띠를 건너면 안 된다";
+  EXPECT_TRUE(crosses(1.2)) << "1.2 m 면 건널 수 있어야 한다";
+  EXPECT_TRUE(crosses(0.0)) << "0 이하는 제한 없음";
+}
+
+TEST_F(StateSpaceTest, FlightLimitUsesExactDistanceNotBins)
+{
+  ProblemSpec::Params p;
+  p.modal = Modal::Hybrid;
+  p.max_flight_distance = 0.5;
+  p.flight_distance_bin = 0.25;
+  const ProblemSpec spec(costmap_.get(), terrain_, &model_, p);
+  ASSERT_EQ(spec.numFlightBins(), 2u);
+
+  // 0.44 m 날아온 상태 — 직선 한 칸(0.05)은 되고 대각선(0.0707)은 넘는다
+  State s{2, kMidY, AIR, 0, 1, 0.44f};
+  std::vector<ProblemSpec::Edge> out;
+  spec.neighbors(s, out);
+  bool straight = false, diagonal = false;
+  for (const auto & e : out) {
+    if (e.next.mode != AIR) {continue;}
+    EXPECT_LE(e.next.flown, 0.5f + 1e-5f);
+    const bool diag = e.next.mx != s.mx && e.next.my != s.my;
+    (diag ? diagonal : straight) = true;
+  }
+  EXPECT_TRUE(straight);
+  EXPECT_FALSE(diagonal);
+
+  // 구간이 다르면 다른 상태다
+  State a{2, kMidY, AIR, 0, 0, 0.1f};
+  State b{2, kMidY, AIR, 0, 1, 0.3f};
+  EXPECT_NE(spec.index(a), spec.index(b));
+}
+
+TEST(HeuristicTest, AdmissibleWhenFlightIsCheaperPerMeter)
+{
+  // derived 세트처럼 1m 비행이 1m 주행보다 싸면, 지상 단가만 쓰는 휴리스틱은
+  // 실제 비용을 넘는다 (admissible 하지 않다).
+  rclcpp::NodeOptions opts;
+  opts.parameter_overrides({{"energy_model.air_mode.energy_per_meter", 0.6}});
+  auto node = std::make_shared<rclcpp_lifecycle::LifecycleNode>("heuristic_test", "", opts);
+  EnergyModel m;
+  m.configure(node, "energy_model");
+
+  nav2_costmap_2d::Costmap2D grid(kNx, kNy, kRes, 0.0, 0.0, kCostFree);
+  auto terrain = std::make_shared<CostmapTerrainSource>(&grid, CostmapTerrainSource::Config{});
+  ProblemSpec::Params p;
+  p.modal = Modal::Hybrid;
+  const ProblemSpec spec(&grid, terrain, &m, p);
+
+  const double ground = m.cost(m.groundMove(1.0));
+  const double air = m.cost(m.airMoveHorizontal(1.0, 1e3));
+  ASSERT_LT(air, ground) << "전제: 1m 비행이 1m 주행보다 싸다";
+  EXPECT_LE(spec.unitCostMin(), air + 1e-12);
+
+  // 비행할 수 없는 modal 은 지상 단가 그대로 (더 타이트한 하한)
+  p.modal = Modal::RoverDetour;
+  const ProblemSpec rover(&grid, terrain, &m, p);
+  EXPECT_DOUBLE_EQ(rover.unitCostMin(), ground);
+}
+
+// ---------------------------------------------------------------------------
+// 출발점 INSCRIBED 완화 · 목표 허용 반경
+// ---------------------------------------------------------------------------
+TEST(StartGoalTest, RelaxOpensInscribedOnlyNearStart)
+{
+  // 로봇이 벽에 붙어 서 있는 상황: 출발 칸과 그 주변이 253
+  nav2_costmap_2d::Costmap2D master(kNx, kNy, kRes, 0.0, 0.0, kCostFree);
+  nav2_costmap_2d::Costmap2D grade(kNx, kNy, kRes, 0.0, 0.0, kCostFree);
+  for (unsigned int mx = 4; mx <= 12; ++mx) {
+    master.setCost(mx, 5, nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE);
+  }
+  master.setCost(8, 6, nav2_costmap_2d::LETHAL_OBSTACLE);   // 벽 자체
+
+  LayerTerrainSource src(&grade, &master, LayerTerrainSource::Config{});
+  EXPECT_TRUE(src.collides(8, 5)) << "완화 전에는 충돌";
+
+  src.relaxInscribedAround(8, 5, 2);
+  EXPECT_FALSE(src.collides(8, 5)) << "출발 칸";
+  EXPECT_FALSE(src.collides(10, 5)) << "반경 2칸 안";
+  EXPECT_TRUE(src.collides(11, 5)) << "반경 밖의 253 은 그대로 충돌";
+  EXPECT_TRUE(src.collides(8, 6)) << "LETHAL 은 완화하지 않는다";
+
+  src.relaxInscribedAround(0, 0, 0);
+  EXPECT_TRUE(src.collides(8, 5)) << "반경 0 이면 해제";
+}
+
+TEST_F(StateSpaceTest, NearestGroundCellFindsClosestReachableCell)
+{
+  const ProblemSpec spec = makeSpec(Modal::Hybrid);
+  unsigned int ox = 0, oy = 0;
+  // 장애물 열(kWallX) 위의 목표 -> 바로 옆 칸
+  ASSERT_TRUE(spec.nearestGroundCell(kWallX, kMidY, 3, ox, oy));
+  EXPECT_EQ(oy, kMidY);
+  EXPECT_TRUE(ox == kWallX - 1 || ox == kWallX + 1);
+  // 이미 갈 수 있는 칸이면 그대로
+  ASSERT_TRUE(spec.nearestGroundCell(2, 2, 3, ox, oy));
+  EXPECT_EQ(ox, 2u);
+  EXPECT_EQ(oy, 2u);
+  // 반경 0 이면 대신 쓸 칸이 없다
+  EXPECT_FALSE(spec.nearestGroundCell(kWallX, kMidY, 0, ox, oy));
+}
+
+
+// ---------------------------------------------------------------------------
+// 경로 여유 (ProblemSpec::updateClearance 등)
+//
+// 2026-10-02 시뮬에서 경로가 상자 모서리를 바짝 돌아 로봇이 거기 박혔다.
+// 같은 맵(0.60 m fly_over 벽 한 줄)으로 시험한다. 이 벽은
+//   우회·하이브리드 (로버 0.15 m) -> 설 수 없는 장애물 -> 여유를 둔다
+//   밟고넘기       (로버 0.70 m) -> 올라탈 곳        -> 여유를 두지 않는다
+// 벽에서 k 칸 떨어진 칸의 거리는 k × 0.05 m 다.
+// ---------------------------------------------------------------------------
+class ClearanceTest : public StateSpaceTest
+{
+protected:
+  ProblemSpec makeClearanceSpec(
+    Modal modal, double min_clearance, double weight, double range = 1.0) const
+  {
+    ProblemSpec::Params p;
+    p.flight_clearance = 0.8;
+    p.ceiling_height = 2.5;
+    p.modal = modal;
+    p.min_ground_clearance = min_clearance;
+    p.clearance_weight = weight;
+    p.clearance_decay = 2.0;
+    p.clearance_range = range;
+    return ProblemSpec(costmap_.get(), terrain_, &model_, p);
+  }
+};
+
+TEST_F(ClearanceTest, CellsTooCloseToObstacleAreNotDrivableOrLandable)
+{
+  const ProblemSpec spec = makeClearanceSpec(Modal::Hybrid, 0.30, 0.0);
+  for (unsigned int k = 1; k <= 5; ++k) {   // 0.05 ~ 0.25 m
+    EXPECT_FALSE(spec.groundOk(kWallX - k, kMidY)) << "k=" << k;
+  }
+  EXPECT_TRUE(spec.groundOk(kWallX - 6, kMidY)) << "0.30 m 는 허용";
+  EXPECT_TRUE(spec.groundOk(kWallX - 7, kMidY));
+  // 착륙도 같은 제약 — 장애물 바로 옆에 내려앉지 않는다
+  EXPECT_FALSE(spec.landingOk(kWallX + 3, kMidY));
+  EXPECT_TRUE(spec.landingOk(kWallX + 6, kMidY));
+}
+
+TEST_F(ClearanceTest, LandingNeedsMoreRoomThanDriving)
+{
+  // 2026-11-29 hard_corridor: 중심 0.30 m 만 떨어진 구석에 내려앉아 움직이지 못했다.
+  // 착륙은 0.45 m — 주행은 그대로 0.30 m.
+  ProblemSpec::Params p;
+  p.flight_clearance = 0.8;
+  p.ceiling_height = 2.5;
+  p.modal = Modal::Hybrid;
+  p.min_ground_clearance = 0.30;
+  p.min_landing_clearance = 0.45;
+  p.clearance_range = 1.0;
+  const ProblemSpec spec(costmap_.get(), terrain_, &model_, p);
+  EXPECT_TRUE(spec.groundOk(kWallX + 7, kMidY)) << "0.35 m 는 주행 가능";
+  EXPECT_FALSE(spec.landingOk(kWallX + 7, kMidY)) << "0.35 m 에는 내려앉지 않는다";
+  EXPECT_FALSE(spec.landingOk(kWallX + 8, kMidY)) << "0.40 m 도 아직";
+  EXPECT_TRUE(spec.landingOk(kWallX + 10, kMidY)) << "0.50 m 는 착륙 가능";
+}
+
+TEST_F(ClearanceTest, TakeoffNeedsMoreRoomThanDriving)
+{
+  // 2026-11-29 hard_corridor: 상자에서 중심 0.38 m 인 자리에서 이륙해 변신 중 몸체 모서리가
+  // 8.6 cm 까지 다가갔다. 이륙도 0.45 m — 그보다 가까운 칸에서는 공중 상태가 나오지 않는다.
+  ProblemSpec::Params p;
+  p.flight_clearance = 0.8;
+  p.ceiling_height = 2.5;
+  p.modal = Modal::Hybrid;
+  p.min_ground_clearance = 0.30;
+  p.min_takeoff_clearance = 0.45;
+  p.clearance_range = 1.0;
+  const ProblemSpec spec(costmap_.get(), terrain_, &model_, p);
+  EXPECT_TRUE(spec.groundOk(kWallX + 7, kMidY)) << "0.35 m 는 주행 가능";
+  EXPECT_FALSE(spec.takeoffOk(kWallX + 7, kMidY)) << "0.35 m 에서는 이륙하지 않는다";
+  EXPECT_TRUE(spec.takeoffOk(kWallX + 10, kMidY)) << "0.50 m 는 이륙 가능";
+  std::vector<ProblemSpec::Edge> edges;
+  spec.neighbors(State{kWallX + 7, kMidY, GROUND, 0}, edges);
+  for (const auto & e : edges) {
+    EXPECT_NE(e.next.mode, AIR) << "0.35 m 칸에서 공중으로 가는 간선이 있다";
+  }
+}
+
+TEST_F(ClearanceTest, ClimbModalKeepsNoClearanceFromClimbableObstacle)
+{
+  // 밟고넘기에서 0.60 m 벽은 올라탈 곳이다. 앞에서 막으면 밟고넘기가 성립하지 않는다.
+  const ProblemSpec climb = makeClearanceSpec(Modal::RoverClimb, 0.30, 1.0);
+  EXPECT_TRUE(climb.groundOk(kWallX - 1, kMidY));
+  EXPECT_TRUE(climb.groundOk(kWallX, kMidY)) << "벽 위에 올라설 수 있어야 한다";
+  EXPECT_NEAR(climb.clearancePenaltyPerMeter(kWallX - 1, kMidY), 0.0, 1e-12);
+
+  // 대조군 — 같은 설정의 우회에서는 막힌다
+  const ProblemSpec detour = makeClearanceSpec(Modal::RoverDetour, 0.30, 1.0);
+  EXPECT_FALSE(detour.groundOk(kWallX - 1, kMidY));
+}
+
+TEST_F(ClearanceTest, PenaltyIsLargestAtMinimumAndZeroBeyondRange)
+{
+  const ProblemSpec spec = makeClearanceSpec(Modal::Hybrid, 0.30, 1.0);
+  EXPECT_NEAR(spec.clearancePenaltyPerMeter(kWallX - 6, kMidY), 1.0, 1e-5);             // 0.30 m
+  EXPECT_NEAR(spec.clearancePenaltyPerMeter(kWallX - 12, kMidY), std::exp(-0.6), 1e-5);  // 0.60 m
+
+  // 범위 밖은 0. 경계(정확히 range)는 float 누적 오차로 어느 쪽이든 될 수 있어 피한다.
+  const ProblemSpec short_range = makeClearanceSpec(Modal::Hybrid, 0.30, 1.0, 0.8);
+  EXPECT_GT(short_range.clearancePenaltyPerMeter(kWallX - 15, kMidY), 0.0);         // 0.75 m
+  EXPECT_NEAR(short_range.clearancePenaltyPerMeter(kWallX - 17, kMidY), 0.0, 1e-12);  // 0.85 m
+
+  // 같은 길이의 이동이라도 장애물 옆이 더 비싸다 (벽과 나란히 한 칸)
+  const auto near = spec.groundEdge(kWallX - 6, kMidY, kWallX - 6, kMidY + 1, kRes);
+  const auto far = spec.groundEdge(1, kMidY, 1, kMidY + 1, kRes);
+  EXPECT_NEAR(near.clearance_penalty, 1.0 * kRes, 1e-6);
+  EXPECT_GT(model_.cost(near), model_.cost(far));
+  // 에너지·시간은 그대로다 — 여유 비용은 별도 항
+  EXPECT_NEAR(near.eTotal(), far.eTotal(), 1e-12);
+  EXPECT_NEAR(near.time_s, far.time_s, 1e-12);
+}
+
+TEST_F(ClearanceTest, ZeroSettingsKeepPreviousBehaviour)
+{
+  // 기본(0) 이면 예전과 같아야 한다 — 벤치마크·다른 테스트가 이 경로를 탄다
+  const ProblemSpec spec = makeSpec(Modal::Hybrid);
+  EXPECT_TRUE(spec.groundOk(kWallX - 1, kMidY));
+  const auto e = spec.groundEdge(kWallX - 1, kMidY, kWallX - 1, kMidY + 1, kRes);
+  EXPECT_NEAR(e.clearance_penalty, 0.0, 1e-12);
+  EXPECT_NEAR(model_.cost(e), model_.cost(model_.groundMove(kRes)), 1e-12);
+}
+
+TEST_F(ClearanceTest, StartRelaxLetsRobotLeaveObstacleSide)
+{
+  // 로봇이 이미 벽에서 0.10 m 에 서 있다 — 풀어 주지 않으면 출발 칸부터 막힌다
+  ProblemSpec spec = makeClearanceSpec(Modal::Hybrid, 0.30, 1.0);
+  ASSERT_FALSE(spec.groundOk(kWallX - 2, kMidY));
+
+  spec.relaxClearanceAround(kWallX - 2, kMidY, 7);   // 0.35 m
+  EXPECT_TRUE(spec.groundOk(kWallX - 2, kMidY));
+  EXPECT_FALSE(spec.groundOk(kWallX - 2, kMidY + 8)) << "반경 밖은 그대로 막힌다";
+
+  spec.relaxClearanceAround(kWallX - 2, kMidY, 0);   // 해제
+  EXPECT_FALSE(spec.groundOk(kWallX - 2, kMidY));
+}
+
+TEST_F(ClearanceTest, SegmentPenaltyMatchesGridEdges)
+{
+  // 스무딩한 직선(segmentClearancePenalty)과 격자 경로(groundEdge)가 같은 값을 내야
+  // 스무딩이 모서리를 다시 자르지 않는다. 벽 쪽으로 다가가는 가로 구간으로 잰다.
+  const ProblemSpec spec = makeClearanceSpec(Modal::Hybrid, 0.30, 1.0);
+  const unsigned int x0 = kWallX - 16, x1 = kWallX - 6;
+  double grid = 0.0;
+  for (unsigned int x = x0; x < x1; ++x) {
+    grid += spec.groundEdge(x, kMidY, x + 1, kMidY, kRes).clearance_penalty;
+  }
+  double ax, ay, bx, by;
+  costmap_->mapToWorld(x0, kMidY, ax, ay);
+  costmap_->mapToWorld(x1, kMidY, bx, by);
+  EXPECT_NEAR(spec.segmentClearancePenalty(ax, ay, bx, by), grid, 1e-9);
+  EXPECT_GT(grid, 0.0);
+}
+
+TEST_F(ClearanceTest, HybridStillCrossesByFlightWithClearance)
+{
+  // 여유를 지켜도 이륙·착륙할 칸이 남아 비행으로 건너야 한다 (이 맵엔 우회로가 없다)
+  const ProblemSpec spec = makeClearanceSpec(Modal::Hybrid, 0.30, 1.0);
+  const auto seen = reachable(spec, State{1, kMidY, GROUND, 0});
+  const bool landed_across = std::any_of(
+    seen.begin(), seen.end(),
+    [](const auto & k) {return std::get<0>(k) > kWallX && std::get<2>(k) == GROUND;});
+  EXPECT_TRUE(landed_across);
+}
+
+TEST_F(LayerTerrainTest, UnobservedIsNotFlownOver)
+{
+  // 벽 오른쪽은 미관측 — 높이 0(평지)으로 읽히지만 실제로는 못 본 장애물이 있을 수 있다.
+  // 비행은 본 칸 위로만 한다 (fly_only_over_observed). 지상은 여전히 낙관이라 가 볼 수 있다.
+  const unsigned int unseen = kWallX + 3;
+  const ProblemSpec spec = makeLayerSpec(Modal::Hybrid);
+  ASSERT_FALSE(layer_terrain_->observed(unseen, kMidY));
+  EXPECT_EQ(lowestUsableLevel(spec, unseen, kMidY), -1) << "못 본 칸 위로는 날지 않는다";
+  EXPECT_GE(lowestUsableLevel(spec, 1, kMidY), 0) << "본 평지 위로는 난다";
+  EXPECT_GE(lowestUsableLevel(spec, kWallX, kMidY), 0) << "본 장애물(fly_over) 위로도 난다";
+  EXPECT_TRUE(spec.groundOk(unseen, kMidY)) << "주행은 낙관 — 가 보면 보인다";
+
+  // 대조군 — 끄면 예전처럼 미관측을 평지로 보고 난다
+  ProblemSpec::Params p;
+  p.flight_clearance = 0.8;
+  p.ceiling_height = 2.5;
+  p.modal = Modal::Hybrid;
+  p.fly_only_over_observed = false;
+  const ProblemSpec old_spec(master_.get(), layer_terrain_, &model_, p);
+  EXPECT_GE(lowestUsableLevel(old_spec, unseen, kMidY), 0);
+}
+
+// ---------------------------------------------------------------------------
+// 실제 높이 격자 (ElevationHeightLayer) — 2026-11-20
+//
+// 등급만 받으면 fly_over(200) 칸을 전부 대표 높이 0.60 m 로 읽어, 가장 낮은 비행
+// 고도 0.8 m 로 '넘을 수 있다' 고 했다. 실제 1.0 m 장애물이면 윗면보다 낮게 난다
+// (COST_HEIGHT_CONTRACT.md 4 절). 높이 격자를 붙이면 잰 높이로 고도를 정한다.
+// 격자 값: 0~250 = 높이 / 0.01 m, 255 = 모름.
+// ---------------------------------------------------------------------------
+class LayerHeightTest : public LayerTerrainTest
+{
+protected:
+  void SetUp() override
+  {
+    LayerTerrainTest::SetUp();
+    height_ = std::make_unique<nav2_costmap_2d::Costmap2D>(
+      kNx, kNy, kRes, 0.0, 0.0, nav2_costmap_2d::NO_INFORMATION);
+    for (unsigned int my = 0; my < kNy; ++my) {
+      for (unsigned int mx = 0; mx < kWallX; ++mx) {
+        height_->setCost(mx, my, 0);   // 벽 왼쪽 바닥 0 m
+      }
+    }
+  }
+
+  /// 벽 열 전체를 h_m 높이로 둔다 (등급은 그대로 fly_over).
+  void setWallHeight(double h_m)
+  {
+    for (unsigned int my = 0; my < kNy; ++my) {
+      height_->setCost(kWallX, my, static_cast<unsigned char>(std::lround(h_m / 0.01)));
+    }
+  }
+
+  ProblemSpec makeHeightSpec(
+    double air_level_step = 0.10, bool prune = false, double air_body_radius = 0.0)
+  {
+    std::static_pointer_cast<LayerTerrainSource>(layer_terrain_)->setHeightGrid(
+      height_.get(), 0.01);
+    ProblemSpec::Params p;
+    p.flight_clearance = 0.8;
+    p.ceiling_height = 2.5;
+    p.modal = Modal::Hybrid;
+    p.air_level_step = air_level_step;
+    p.prune_air_levels = prune;
+    p.air_body_radius = air_body_radius;
+    return ProblemSpec(master_.get(), layer_terrain_, &model_, p);
+  }
+
+  std::unique_ptr<nav2_costmap_2d::Costmap2D> height_;
+};
+
+TEST_F(LayerHeightTest, RealHeightSetsFlightAltitude)
+{
+  setWallHeight(1.00);
+
+  // 대조군 — 높이 격자 없이는 대표 0.60 m 로 읽어 0.8 m 로 넘는다 (실제 윗면보다 0.2 m 아래)
+  const ProblemSpec rep = makeLayerSpec(Modal::Hybrid);
+  const int lv_rep = lowestUsableLevel(rep, kWallX, kMidY);
+  ASSERT_GE(lv_rep, 0);
+  EXPECT_NEAR(rep.levelZ(static_cast<uint8_t>(lv_rep)), 0.80, 1e-9);
+
+  const ProblemSpec spec = makeHeightSpec();
+  EXPECT_NEAR(spec.terrain(kWallX, kMidY), 1.00, 1e-9);
+  const int lv = lowestUsableLevel(spec, kWallX, kMidY);
+  ASSERT_GE(lv, 0) << "1.0 m 는 천장 아래로 넘을 수 있는 높이다";
+  EXPECT_GE(spec.levelZ(static_cast<uint8_t>(lv)), 1.00 + model_.minFlightClearance() - 1e-9);
+}
+
+TEST_F(LayerHeightTest, LowObstacleIsStillFlownLow)
+{
+  // 0.30 m 상자는 예전과 같이 가장 낮은 고도(0.8 m)로 넘는다 — 회귀 없음
+  setWallHeight(0.30);
+  const ProblemSpec spec = makeHeightSpec();
+  const int lv = lowestUsableLevel(spec, kWallX, kMidY);
+  ASSERT_GE(lv, 0);
+  EXPECT_NEAR(spec.levelZ(static_cast<uint8_t>(lv)), 0.80, 1e-9);
+}
+
+TEST_F(LayerHeightTest, UnknownHeightFallsBackToGrade)
+{
+  // 높이 격자가 붙어 있어도 그 칸 높이를 모르면(255) 등급 대표값으로 읽는다
+  const ProblemSpec spec = makeHeightSpec();
+  EXPECT_NEAR(spec.terrain(kWallX, kMidY), 0.60, 1e-9);
+}
+
+TEST_F(LayerHeightTest, TooHighForCeilingIsNotFlown)
+{
+  // 1.6 m + 최소 여유 0.2 > 최고 고도(천장 2.5 - 로봇 0.25 - 여유 0.5 = 1.75)
+  setWallHeight(1.60);
+  const ProblemSpec spec = makeHeightSpec();
+  ASSERT_GT(1.60 + model_.minFlightClearance(), spec.zMax());
+  EXPECT_EQ(lowestUsableLevel(spec, kWallX, kMidY), -1);
+}
+
+TEST_F(LayerHeightTest, LethalStaysImpassableEvenWithHeight)
+{
+  // 높이를 알아도 다른 레이어(LiDAR)가 LETHAL 로 막은 칸은 넘지 않는다
+  setWallHeight(0.30);
+  master_->setCost(kWallX, kMidY, nav2_costmap_2d::LETHAL_OBSTACLE);
+  const ProblemSpec spec = makeHeightSpec();
+  EXPECT_EQ(lowestUsableLevel(spec, kWallX, kMidY), -1);
+}
+
+TEST_F(LayerHeightTest, LevelsAreBinnedUpward)
+{
+  // 1 cm 단위 높이가 많아도 후보는 0.1 m 간격으로 묶인다. 올림이라 어느 칸이든
+  // 고른 고도가 실제 높이 + 최소 여유 이상이다.
+  for (unsigned int my = 0; my < kNy; ++my) {
+    height_->setCost(kWallX, my, static_cast<unsigned char>(31 + 3 * my));   // 0.31 ~ 0.88 m
+  }
+  const ProblemSpec spec = makeHeightSpec(0.10);
+  EXPECT_LE(spec.airLevels().size(), 8u) << "높이 20 개가 후보 20 개가 되면 안 된다";
+  for (unsigned int my = 0; my < kNy; ++my) {
+    const int lv = lowestUsableLevel(spec, kWallX, my);
+    ASSERT_GE(lv, 0);
+    EXPECT_GE(
+      spec.levelZ(static_cast<uint8_t>(lv)),
+      spec.terrain(kWallX, my) + model_.minFlightClearance() - 1e-9);
+  }
+}
+
+TEST_F(LayerHeightTest, LevelsFollowTheMapAfterUpdate)
+{
+  // 플래너는 지도가 빈 상태에서 만들어진다. 나중에 보인 장애물 높이에 맞춰
+  // 후보를 다시 만들어야 그 위로 갈 고도가 생긴다 (createPlan 이 updateAirLevels 를 부른다).
+  setWallHeight(0.00);                  // 만들 때는 벽 자리가 평평했다 (후보 0.8 m 하나)
+  ProblemSpec spec = makeHeightSpec();
+  ASSERT_EQ(spec.airLevels().size(), 1u);
+  setWallHeight(1.00);
+  EXPECT_EQ(lowestUsableLevel(spec, kWallX, kMidY), -1) << "갱신 전에는 맞는 고도가 없다";
+  spec.updateAirLevels();
+  EXPECT_GE(lowestUsableLevel(spec, kWallX, kMidY), 0);
+}
+
+TEST_F(LayerHeightTest, PruneDropsLevelsTheLowestAlreadyCovers)
+{
+  // 2026-11-20 시뮬 상황: 바닥이 기울기로 몇 cm 떠 보여(0.1 로 묶임) 0.9 m 후보가 생겼고,
+  // 0.5 m 상자의 1.3 m 후보도 있었다. 실제로 고르는 고도는 늘 0.8 m 다.
+  for (unsigned int my = 0; my < kNy; ++my) {
+    for (unsigned int mx = 0; mx < kWallX; mx += 2) {
+      height_->setCost(mx, my, 3);       // 0.03 m (바닥 오차)
+    }
+  }
+  setWallHeight(0.50);
+  const ProblemSpec full = makeHeightSpec(0.10, false);
+  const ProblemSpec pruned = makeHeightSpec(0.10, true);
+  ASSERT_EQ(full.airLevels().size(), 3u) << "0.80 0.90 1.30";
+  ASSERT_EQ(pruned.airLevels().size(), 1u) << "0.80 하나면 바닥과 0.5 m 상자를 다 넘는다";
+  EXPECT_NEAR(pruned.levelZ(0), 0.80, 1e-9);
+
+  // 고르는 고도는 같다 — 0.5 m 상자 위 가장 낮은 고도는 둘 다 0.8 m
+  const int lf = lowestUsableLevel(full, kWallX, kMidY);
+  const int lp = lowestUsableLevel(pruned, kWallX, kMidY);
+  ASSERT_GE(lf, 0);
+  ASSERT_GE(lp, 0);
+  EXPECT_NEAR(full.levelZ(static_cast<uint8_t>(lf)), pruned.levelZ(static_cast<uint8_t>(lp)), 1e-9);
+  EXPECT_LT(pruned.numStates(), full.numStates()) << "상태공간이 줄어야 한다";
+}
+
+TEST_F(LayerHeightTest, PruneKeepsLevelsTallObstaclesNeed)
+{
+  // 0.8 m 로 못 넘는 장애물(1.0 m)에는 후보가 따로 있어야 한다
+  setWallHeight(1.00);
+  const ProblemSpec pruned = makeHeightSpec(0.10, true);
+  ASSERT_EQ(pruned.airLevels().size(), 2u);
+  const int lv = lowestUsableLevel(pruned, kWallX, kMidY);
+  ASSERT_GE(lv, 0);
+  EXPECT_GE(pruned.levelZ(static_cast<uint8_t>(lv)), 1.00 + model_.minFlightClearance() - 1e-9);
+  EXPECT_NEAR(pruned.levelZ(0), 0.80, 1e-9) << "바닥 위 기본 고도는 남는다";
+}
+
+TEST_F(LayerHeightTest, WallAdjacentPhantomHeightMakesNoLevel)
+{
+  // 2026-11-26 narrow1: 벽 앞 바닥 칸(253)에 벽 점이 쌓여 0.90 m 로 기록됐다.
+  // 그 높이로 1.70 m 후보가 생겨 계획이 시간 초과였다.
+  setWallHeight(0.50);
+  const unsigned int mx = kWallX - 2;
+  for (unsigned int my = 0; my < kNy; ++my) {
+    height_->setCost(mx, my, 90);
+    master_->setCost(mx, my, nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE);
+  }
+  const ProblemSpec spec = makeHeightSpec(0.10, true);
+  ASSERT_EQ(spec.airLevels().size(), 1u) << "0.8 m 하나 — 벽 옆 가짜 높이로 1.7 m 를 만들지 않는다";
+  EXPECT_NEAR(spec.levelZ(0), 0.80, 1e-9);
+  // 높이는 그대로라 그 칸 위를 0.8 m 로 날지는 않는다 (피해 간다)
+  EXPECT_EQ(lowestUsableLevel(spec, mx, kMidY), -1);
+}
+
+TEST_F(LayerHeightTest, SameHeightInFreeCellStillMakesLevel)
+{
+  // 대조군 — 같은 0.90 m 라도 충돌 칸이 아니면(진짜 장애물) 후보를 만든다
+  setWallHeight(0.50);
+  const unsigned int mx = kWallX - 2;
+  for (unsigned int my = 0; my < kNy; ++my) {
+    height_->setCost(mx, my, 90);
+  }
+  const ProblemSpec spec = makeHeightSpec(0.10, true);
+  ASSERT_EQ(spec.airLevels().size(), 2u);
+  const int lv = lowestUsableLevel(spec, mx, kMidY);
+  ASSERT_GE(lv, 0);
+  EXPECT_NEAR(spec.levelZ(static_cast<uint8_t>(lv)), 1.70, 1e-9);
+}
+
+TEST_F(LayerHeightTest, AirBodyKeepsAwayFromTallObstacle)
+{
+  // 2026-11-29 hard_corridor: 중심 칸만 보니 비행이 벽 모서리를 5 cm 옆으로 스쳤다.
+  // 1.0 m 장애물 옆 0.25 m 칸 — 중심만 보면 0.8 m 로 날 수 있지만, 몸체 반경 0.35 m 면
+  // 장애물이 몸체 아래에 들어오므로 1.2 m 이상이어야 한다.
+  setWallHeight(1.00);
+  const unsigned int near = kWallX - 5;   // 0.25 m 옆
+  const unsigned int far = kWallX - 8;    // 0.40 m 옆
+  const ProblemSpec center = makeHeightSpec(0.10, false, 0.0);
+  const ProblemSpec body = makeHeightSpec(0.10, false, 0.35);
+  ASSERT_GE(lowestUsableLevel(center, near, kMidY), 0);
+  const int lc = lowestUsableLevel(center, near, kMidY);
+  EXPECT_NEAR(center.levelZ(static_cast<uint8_t>(lc)), 0.80, 1e-9);
+  const int lv = lowestUsableLevel(body, near, kMidY);
+  ASSERT_GE(lv, 0);
+  EXPECT_GE(body.levelZ(static_cast<uint8_t>(lv)), 1.00 + model_.minFlightClearance() - 1e-9);
+  // 반경 밖이면 예전처럼 낮게 난다
+  const int lf = lowestUsableLevel(body, far, kMidY);
+  ASSERT_GE(lf, 0);
+  EXPECT_NEAR(body.levelZ(static_cast<uint8_t>(lf)), 0.80, 1e-9);
+}
+
+TEST_F(LayerHeightTest, AirBodyCannotSkimLethalWall)
+{
+  // LETHAL(벽) 옆 반경 안 칸은 어떤 고도로도 날 수 없다
+  for (unsigned int my = 0; my < kNy; ++my) {
+    master_->setCost(kWallX, my, nav2_costmap_2d::LETHAL_OBSTACLE);
+  }
+  const ProblemSpec body = makeHeightSpec(0.10, false, 0.35);
+  EXPECT_EQ(lowestUsableLevel(body, kWallX - 5, kMidY), -1);
+  EXPECT_GE(lowestUsableLevel(body, kWallX - 8, kMidY), 0);
+}
 
 int main(int argc, char ** argv)
 {

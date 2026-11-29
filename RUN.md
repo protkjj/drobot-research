@@ -1,0 +1,733 @@
+# 시뮬레이션 실행 안내
+
+브랜치 `integration` 기준. 2026-10-02 갱신.
+
+처음 돌리는 사람은 **4. 함정**을 먼저 읽을 것. 오늘 하루를 거기에 썼다.
+
+---
+
+## 0. 준비
+
+```bash
+cd ~/Desktop/drobot-research
+git fetch origin
+git checkout integration
+git pull origin integration
+```
+
+컨테이너는 `sync.sh` 가 알아서 띄운다. 직접 확인하려면:
+
+```bash
+docker ps --filter name=drobot_ros2
+```
+
+---
+
+## 1. 빌드
+
+```bash
+./sync.sh stop      # 시뮬이 떠 있으면 먼저 끈다 (빌드와 동시 실행 금지)
+./sync.sh build
+```
+
+**`Summary: 10 packages finished` 를 확인할 것.** 10개가 아니면 반영 안 된 패키지가 있다
+(2026-11-29 부터 10개 — `drobot_nav2_plugins`·`drobot_controller` 를 빌드 목록에 넣었다).
+
+---
+
+## 2. 시뮬레이션 기동
+
+```bash
+DROBOT_ENERGY=derived ./sync.sh sim base_map_h0.5 proposed
+```
+
+인자는 **위치 기반**이다. 플래그로 주면 안 된다.
+
+```
+./sync.sh sim <world> <planner> [gui]
+  world    base_map_h0.05 | h0.3 | h0.5 | h1 | h1.8 | h2.5
+           easy_open | easy_corridor | medium_open | medium_corridor | hard_open | hard_corridor
+  planner  proposed (하이브리드 A*) | smac2d (지상 전용 베이스라인)
+  gui      붙이면 Gazebo GUI 도 켠다 — 원격 작업 중이면 쓰지 말 것 (4-5 참고)
+
+에너지 세트는 환경변수다:  DROBOT_ENERGY=default | derived
+Gazebo 디버그 로그:        DROBOT_GZ_VERBOSE=1
+```
+
+**40초 기다린 뒤** 반드시 확인한다. 이걸 건너뛰면 "안 고쳐졌다" 는 잘못된 결론으로 샌다.
+
+```bash
+docker exec drobot_ros2 bash -lc '
+  source /opt/ros/jazzy/setup.bash && source /app/install/setup.bash
+  echo -n "gz 토픽 "; timeout 6 gz topic -l 2>/dev/null | wc -l
+  timeout 8 ros2 topic echo /clock --once >/dev/null 2>&1; echo "clock: $?"
+  timeout 8 ros2 topic echo /scan  --once --field header >/dev/null 2>&1; echo "scan:  $?"
+  ros2 lifecycle get /bt_navigator
+  ros2 topic info /clock | grep Publisher
+'
+```
+
+기대값:
+
+```
+gz 토픽 32
+clock: 0
+scan:  0
+active [3]
+Publisher count: 1
+```
+
+`ros2 action list` 로 `/navigate_to_pose` 가 보이는지만 보면 안 된다 — bt_navigator 가
+inactive 여도 액션 이름은 보인다. 그 상태면 RViz 에서 목표를 찍어도
+`Action server is inactive. Rejecting the goal.` 로 조용히 거부된다.
+`inactive [2]` 면 Nav2 기동이 중간에 실패한 것이다. 고치려 하지 말고 `./sync.sh stop` 후 다시 띄운다.
+
+`gz 토픽 0` 이면 Gazebo 가 멈춘 것이다. 4-1 참고.
+`Publisher count` 가 2 이상이면 시뮬이 두 개 떠 있는 것이다. 4-8 참고.
+
+---
+
+## 3. 실험 실행 (C 트랙)
+
+`DROBOT_ENERGY=derived ./sync.sh run base_map_h0.5` 가 아래 셋(시뮬 + mode_manager + record_run)을
+한 번에 한다 (재현용: `DROBOT_RUN_GOAL="x y"` 로 목표, `DROBOT_RUN_TIMEOUT=300` 으로 기록 시간).
+Nav2 가 active 가 될 때까지 기다리고, 끝나면 결과를 `benchmark/results/` 로 가져오고 끈다.
+화면으로 보면서 하려면 아래처럼 터미널을 나눠 직접 띄운다.
+
+### 터미널 2 — 모드 전환 관리자
+
+```bash
+docker exec -it drobot_ros2 bash -lc '
+  source /opt/ros/jazzy/setup.bash && source /app/install/setup.bash
+  ros2 run drobot_mode_manager mode_manager --ros-args \
+    --params-file /app/src/drobot_mode_manager/config/mode_switch_params.yaml \
+    -p use_sim_time:=true -p world:=base_map_h0.5
+'
+```
+
+`-p world:=` 를 **월드 이름과 맞출 것**. Gazebo set_pose 서비스 경로에 들어간다.
+
+정상 기동:
+
+```
+모드 관리자 시작 — 백엔드 sim · 도달반경 0.35 m · 정지판정 0.05 m/s
+서비스 이름 /world/base_map_h0.5/set_pose 를 쓸 수 없다 — gz CLI 로 간다
+백엔드 gazebo:hop — 월드 base_map_h0.5 · 모델 drobot
+```
+
+CLI 로 떨어지는 건 **정상**이다. 월드 이름에 `.` 이 있으면 ROS 서비스 이름 규칙에
+어긋나서 CLI 를 쓴다.
+
+### 터미널 3 — 목표 전송 + 기록
+
+```bash
+docker exec -it drobot_ros2 bash -lc '
+  source /opt/ros/jazzy/setup.bash && source /app/install/setup.bash
+  ros2 run drobot_experiments record_run --world base_map_h0.5 \
+    --out /app/benchmark/results/sim_run.json
+'
+```
+
+최대 180초. 끝나면 요약이 나온다.
+
+```
+계획 경로 N점 · 재계획 N회
+주행 궤적 N점 · N초
+속도 명령 N개 · 최대 전진 X m/s · 회전만 Y% · 정지 Z%
+전환 계획 N점 (계획 N건 중 N건에 전환점 있음)
+실제 수행 이륙 N회 · 상태 전이 GROUND -> TAKING_OFF -> ...
+결과 succeeded / aborted / timeout
+요약 추가 -> /app/data/trial_summary.csv
+```
+
+**계획과 실행은 다르다.** `전환 계획` 은 플래너가 낸 것, `실제 수행` 은
+mode_manager 가 한 것이다. 둘이 어긋나면 그 자체가 결과다.
+
+### 종료
+
+```bash
+./sync.sh stop
+```
+
+---
+
+## 3-B. 비행 전환 테스트 (계획 → 전환점 → 변신)
+
+플래너가 "여기서부터 날아야 한다"고 판단한 지점에서 로봇이 실제로 드론 형태로
+변신하는지 확인한다. **실제 비행(추력)은 아직 없다** — 프로펠러 링크 자체가 URDF
+에 없고, 비행 제어는 별도 담당이다. 여기서 검증하는 범위는 변신까지다.
+
+### 전제: `use_prior_map:=true` 가 반드시 필요하다
+
+이걸 켜지 않으면 전환점이 **하나도 생기지 않는다.** 버그가 아니라 구조다:
+
+- `global_costmap` 은 `track_unknown_space: false` 라 미관측 = 자유공간이다
+- `LayerTerrainSource::roverTraversable()` 은 `NO_INFORMATION` 을 낙관(true)으로 본다
+- 실측(2026-10-05): 높이 관측률 **4.8%**. 지상 통과가 물리적으로 불가능한
+  `nogap` 월드에서도 박스 영역의 **100% 가 미관측**이었다
+- 그래서 플래너는 늘 '안 본 곳을 지나는 지상 경로'를 찾아낸다 → 비행할 이유가 없다
+
+`use_prior_map:=true` 는 벤치마크 맵의 정답 높이맵(`drobot_description/maps/*.heightmap`)
+을 ElevationLayer 에 미리 심는다. 센서는 그 위에 덧씌우므로 동적 장애물 대응은
+그대로다. 맵 파일이 없는 월드에서는 무시되고 센서만으로 동작한다.
+
+맵 파일은 월드 SDF 에서 만든다 (2026-11-20 부터 저장소에 도구가 있다):
+
+```bash
+python3 tools/sdf_to_heightmap.py           # 모든 월드 (base_map 8 + 벤치마크 6) → maps/
+python3 tools/sdf_to_heightmap.py --check   # 월드와 같은지만 (colcon test 도 test_prior_maps.py 로 검사)
+```
+
+월드를 고치면 다시 만들 것. 예전 nogap·narrow 맵은 상자가 벽을 덮어써 벽에 0.5 m
+구멍이 있었다.
+
+### 터미널 1 — 시뮬 + Nav2
+
+```bash
+cd ~/drobot-research
+colcon build --symlink-install --packages-select drobot_costmap_2_5d drobot_description drobot_bringup drobot_controller
+source install/setup.bash
+
+ros2 launch drobot_bringup navigation.launch.py \
+  world:=base_map_h0.5_nogap planner:=proposed energy:=derived \
+  robot_model:=mesh use_prior_map:=true 2>&1 | tee dumps/launch.log
+```
+
+띄운 뒤 **로그 두 줄을 반드시 확인한다.** 하나라도 없으면 그 다음은 의미가 없다.
+
+```
+[INFO] render_engine=ogre2 -> /tmp/drobot_..._ogre2_....sdf
+[global_costmap.global_costmap]: prior_map 적용: '...' (120x220 @ 0.050, 원점 0.00,0.00)
+    — 26400 칸 심음, 0 칸은 costmap 밖
+```
+
+- 첫 줄이 `ogre` 면 gpu_lidar 가 **모든 빔에 range_min(0.5 m)** 을 낸다. 로봇 둘레
+  0.5 m 에 가짜 벽이 생기고 카메라도 깨진다 (4-1 참고)
+- 둘째 줄이 없으면 `prior_map` 파라미터가 레이어까지 안 갔다. params 파일의
+  두 `elevation_layer` 블록에 `prior_map: ""` 키가 있는지 본다 — `RewrittenYaml`
+  은 **이미 있는 키만** 치환한다
+
+### 터미널 2 — 변신 관리자
+
+```bash
+source ~/drobot-research/install/setup.bash
+ros2 run drobot_controller transform_manager
+```
+
+암 4 개에 `cmd_pos` 를 **동시에** 쏘고 `/joint_states` 로 완료를 기다린다.
+서비스 두 개를 연다: `/transform_to_drone`, `/transform_to_rover`.
+
+### 터미널 3 — 모드 관리자 (변신 + 비행 구간)
+
+```bash
+source ~/drobot-research/install/setup.bash
+ros2 run drobot_mode_manager mode_manager --ros-args \
+  --params-file ~/drobot-research/src/drobot_mode_manager/config/mode_switch_params.yaml \
+  -p use_sim_time:=true -p world:=base_map_h0.5_nogap
+```
+
+**터미널 2 를 먼저 띄울 것.** 변신 서비스가 없으면 경고하고 계속한다
+(`require_transform_success: false`, 시뮬 기본).
+
+이륙점(반경 0.35 m)에 닿으면 `/transform_to_drone` → 비행 구간 → `/transform_to_rover`
+순서로 부른다 (2026-11-20 부터). 로그에 `구간 순서: to_drone → fly → to_rover` 가 찍힌다.
+시뮬에서는 암이 목표각에 못 미쳐 두 변신이 매번 timeout 경고를 내지만 구간은 진행된다.
+
+`mode_switch_executor`(drobot_controller) 는 비행 없이 "전환점 → 변신" 배선만 볼 때 쓰는
+시험용이다. **mode_manager 와 같이 띄우지 말 것** — 같은 전환점에서 변신이 두 번 걸린다.
+
+### 터미널 4 — 목표 전송
+
+RViz 의 **Nav2 Goal** 로 박스 반대편(예: x 2.0, y 10.0)을 찍는다.
+
+### 확인
+
+```bash
+ros2 topic echo /mode_switch_points --once --full-length
+```
+
+정상이면 전환점 2 개가 나온다. 아래는 **2026-10-05 실측**이다 — 11-20 변경 뒤의 기대값은
+**3-C 절**에 있다 (prior map 벽 구멍 수정·경로 여유·높이 레이어로 좌표가 바뀌었다):
+
+```
+switch_points:
+- position: {x: 1.975, y: 3.825}   switch_type: 0   # GROUND_TO_AIR
+  flight_altitude: 0.8   estimated_energy_cost: 0.82
+- position: {x: 2.075, y: 8.775}   switch_type: 1   # AIR_TO_GROUND
+  flight_altitude: 0.8   estimated_energy_cost: 0.62
+total_flight_energy: 4.69
+```
+
+터미널 3 (mode_manager) 에 뜨는 로그는 3-C 절의 9 번 항목을 볼 것. 아래는 10-05 에
+mode_switch_executor 로 돌렸을 때의 기록이다:
+
+```
+새 전환 계획: 전환점 2 개, 예상 비행 에너지 4.691 Wh
+  [0] 이륙 ( 1.98,  3.83) 고도 0.80 m
+  [0] 착륙 ( 2.08,  8.78) 고도 0.80 m
+[0] 이륙 지점 도달 (거리 0.18 m) — /transform_to_drone 호출
+```
+
+그리고 Gazebo 에서 **암 4 개가 동시에 올라간다.** 거기까지가 이 테스트의 범위다.
+
+`변신 실패: ... timeout ... 오차 0.2~0.3 rad` 경고는 **예상된 것**이다. 암 조인트의
+`friction=5.0`(앞) / `3.0`(뒤) 과 P 게인 20 이 만드는 평형 오차가 `friction/20`
+= 0.25 / 0.15 rad 이고, 실측 잔차가 거기에 맞는다. 모션이 보이면 이 테스트는 통과다.
+
+### 로봇이 전환점 앞에서 멈추는 것은 정상이다
+
+로컬 costmap 의 `fly_over` 가 254(LETHAL)라 바퀴로는 더 못 간다. **그 멈추는 자리가
+곧 이륙 지점이다.** 글로벌은 200 으로 둬야 플래너가 AIR 모드를 고를 수 있다
+(254 면 `collides()` 가 AIR 를 탐색에서 배제한다). 이 비대칭은 의도된 것이다.
+
+### 플래너 없이 배선만 확인하기
+
+전환점이 안 나오는 상황에서도 "전환점 → 변신" 경로만 따로 시험할 수 있다.
+로봇 위치를 찍고:
+
+```bash
+ros2 run tf2_ros tf2_echo map base_footprint
+```
+
+그 좌표로 가짜 계획을 쏜다 (QoS 를 맞춰야 한다 — 플래너가 `transient_local` 로
+퍼블리시하므로 구독도 그렇게 되어 있다):
+
+```bash
+ros2 topic pub --qos-durability transient_local --qos-reliability reliable -r 1 \
+  /mode_switch_points drobot_msgs/msg/ModeSwitchPlan \
+  "{header: {frame_id: 'map'}, switch_points: [{header: {frame_id: 'map'}, \
+    position: {x: 2.0, y: 1.0, z: 0.0}, switch_type: 0, flight_altitude: 0.8, \
+    estimated_energy_cost: 0.5, pair_id: 0}], total_flight_energy: 0.5}"
+```
+
+`switch_type: 1` 로 바꾸고 `pair_id` 를 다르게 주면 `/transform_to_rover` 가 불린다
+(같은 `pair_id` + `switch_type` 조합은 한 번만 실행된다).
+
+### 테스트 월드
+
+| 월드 | 0.5 m 박스 | 틈 | 쓰임 |
+|---|---|---|---|
+| `base_map_h0.5` | x 0.0~4.0 | 1.90 m | 원본. default 는 지상. **derived 는 경로 여유 가중치 1.0(현재)에서 비행** — 0.85 아래로 낮추면 지상 (2026-11-29, REQUIREMENTS_TRACE F-9). 예전 '우회가 싸서 비행이 선택되지 않는다' 는 경로 여유 비용 도입 전 기록 |
+| `base_map_h0.5_nogap` | x 0.0~6.0 | 없음 | **지상 경로 불가 → 비행 강제.** 배선 확인용 |
+| `base_map_h0.5_narrow` | x 0.0~5.2 | 0.70 m | **지금 구성으로는 지상이 사실상 불가** (2026-11-26). 계획용 footprint 여유(양쪽 0.295 m)와 센서 칸 반올림을 빼면 통로가 0~2 칸이라, 통로 안에서 비행으로 바뀌거나 입구 모서리에 끼었다. 비교용으로 남긴다 |
+| `base_map_h0.5_narrow1` | x 0.0~4.9 | 1.0 m | 지상도 가능한데 비행이 유리할 수 있음 → **'선택'을 보는 쪽** (통로 약 6 칸) |
+
+`nogap` 은 선택지가 없으므로 "플래너가 비행을 고른다"의 증거가 되지 못한다.
+연구 결과로 쓸 수 있는 건 `narrow1` 쪽이다 (`narrow` 는 위 이유로 지상이 불안정하다).
+
+### 종료
+
+```bash
+pkill -f gz-sim; pkill -f ruby; pkill -f rviz2; pkill -f ros2
+```
+
+## 3-C. 2026-11-20 변경 확인 (푸시 전에 한 번)
+
+11-20 에 바꾼 것을 시뮬 한 번으로 확인한다. 절차는 3-B 와 같고, 로그를 파일로 남긴다.
+바뀐 것 전체는 `documents/REQUIREMENTS_TRACE.md` 를 볼 것.
+
+### 준비
+
+**새 패키지를 추가한 뒤에는 이미 열려 있는 터미널에서 `source install/setup.bash` 를 다시 하거나
+터미널을 새로 연다.** 2026-11-29: `drobot_nav2_plugins` 를 추가한 뒤 예전 터미널에서 launch 만
+다시 실행해 controller_server 가 `ModeAwareProgressChecker ... does not exist` 로 죽었다
+(그 터미널의 AMENT_PREFIX_PATH 에 새 패키지가 없었다).
+
+```bash
+cd ~/drobot-research
+colcon build --symlink-install --packages-select drobot_msgs drobot_costmap_2_5d \
+  drobot_nav2_plugins drobot_hybrid_planner drobot_description drobot_bringup \
+  drobot_controller drobot_mode_manager
+source install/setup.bash
+python3 tools/sdf_to_heightmap.py --check      # prior map 이 월드와 같은지 — 전부 '같음'
+mkdir -p dumps/1120
+```
+
+### 터미널 1~3 — 3-B 와 같다, 로그만 남긴다
+
+```bash
+# 1. 시뮬 + Nav2
+ros2 launch drobot_bringup navigation.launch.py \
+  world:=base_map_h0.5_nogap planner:=proposed energy:=derived \
+  robot_model:=mesh use_prior_map:=true 2>&1 | tee dumps/1120/launch.log
+```
+
+```bash
+# 2. 변신 서비스
+source ~/drobot-research/install/setup.bash
+ros2 run drobot_controller transform_manager 2>&1 | tee dumps/1120/transform.log
+```
+
+```bash
+# 3. 모드 관리자 (변신 + 비행 구간)
+source ~/drobot-research/install/setup.bash
+ros2 run drobot_mode_manager mode_manager --ros-args \
+  --params-file ~/drobot-research/src/drobot_mode_manager/config/mode_switch_params.yaml \
+  -p use_sim_time:=true -p world:=base_map_h0.5_nogap 2>&1 | tee dumps/1120/mode_manager.log
+```
+
+### SLAM 없이 돌리기 (`slam:=false`, 2026-11-26)
+
+비행이 들어가는 실험은 SLAM 을 끄고 돌린다. 터미널 1 에 `slam:=false`, 터미널 3 에
+`-p pause_slam_during_flight:=false` 를 붙인다.
+
+```bash
+ros2 launch drobot_bringup navigation.launch.py world:=base_map_h0.5_narrow planner:=proposed \
+  energy:=derived robot_model:=mesh use_prior_map:=true slam:=false
+ros2 run drobot_mode_manager mode_manager --ros-args \
+  --params-file ~/drobot-research/src/drobot_mode_manager/config/mode_switch_params.yaml \
+  -p use_sim_time:=true -p world:=base_map_h0.5_narrow -p pause_slam_during_flight:=false
+```
+
+- 왜: 시뮬의 `/odom` 은 OdometryPublisher 가 낸 **Gazebo 실제 위치**라 map = world 다. SLAM 은
+  고칠 것이 없고, 비행(set_pose 순간이동) 뒤 다시 맞추다 틀어질 위험만 있다. narrow 에서 비슷한
+  두 방을 헷갈려 map→odom 이 (−5.8, 8.8, −81°) 가 됐다 (EKF 는 실제 위치와 정확히 같았다).
+- `slam:=false` 는 slam_toolbox 대신 map→odom 항등 TF 를 띄운다.
+- **'완벽한 위치 추정' 가정이다.** 플래너의 선택(AC-4)을 보는 실험에는 영향이 없지만, 결과를 쓸 때
+  밝혀야 한다. 실물과 같은 구성(바퀴 odom + 주어진 지도에서 AMCL)은 아직 없다 (S-9).
+
+### 터미널 4 — 목표를 보내기 **전에** (로봇이 출발점에 서 있을 때)
+
+```bash
+source ~/drobot-research/install/setup.bash
+# 바닥 높이 원인 — 몸체 기울기인지
+python3 tools/floor_bias_probe.py --world base_map_h0.5_nogap --frames 20 | tee dumps/1120/floor.txt
+# 벽 구멍이 메워졌나 — 왼쪽 벽 x 0.05 를 따라 (상자 y 4~7 구간 포함)
+python3 tools/costmap_probe.py --x0 0.05 --y0 3.5 --x1 0.05 --y1 7.5 | tee dumps/1120/wall.txt
+# 높이 격자 — 상자 가운데를 따라
+python3 tools/costmap_probe.py --mode elevation --x0 2.0 --y0 3.0 --x1 2.0 --y1 8.0 | tee dumps/1120/height.txt
+ros2 node list | grep mode_manager
+```
+
+그다음 RViz **Nav2 Goal** 로 (2.0, 10.0) 을 찍고, 끝나면:
+
+```bash
+ros2 topic echo /mode_switch_points --once --full-length > dumps/1120/sw.txt
+grep -E "ElevationHeightLayer|비행 고도|prior_map 적용|레이어가 없다|천장 제약상|경로 생성|비행=" dumps/1120/launch.log | head -20
+```
+
+### 확인할 것
+
+| # | 무엇 | 어디서 | 정상 |
+|---|---|---|---|
+| 1 | 높이 레이어 | launch.log | `ElevationHeightLayer 'elevation_height'` 와 `비행 고도: 레이어 'elevation_height' 의 실제 높이` 가 있고, `레이어가 없다` 경고가 **없다** |
+| 2 | 천장 모델 | launch.log | `fly_over_max(…)가 천장 제약상 …` 경고가 **없다** (1.55 = 2.5 − 0.5 − 0.25 − 0.2) |
+| 3 | 미관측 비행 금지 | launch.log | 플래너 시작 줄에 `비행=관측 칸 위만` |
+| 4 | prior map | launch.log | `prior_map 적용: …base_map_h0.5_nogap.heightmap` 가 두 번 (local·global). local 은 출발점 주변만 심긴다 — 정상 |
+| 5 | 벽 구멍 | wall.txt | x 0.05 의 y 4~7 구간이 전부 254 (예전 prior map 은 이 구간을 0.5 m 로 적어 200 이 됐다) |
+| 6 | 높이 격자 | height.txt | 상자 구간(y 4~7) 0.50 m, 바닥 0 근처 |
+| 7 | 전환점 | sw.txt | 2 개, 고도 0.80 m. 참고값 — Gazebo 없이 planner_server 만 띄운 실측(높이 레이어 커밋 시점, 천장 모델·prior map 수정 전): 이륙 (2.03, 3.03) → 착륙 (2.03, 7.98). 그 뒤 수정과 센서로 조금 달라질 수 있다 |
+| 8 | 노드 이름 | `ros2 node list` | `/mode_manager` (예전 `/drobot_mode_manager` 는 yaml 이 적용되지 않았다) |
+| 9 | 변신 순서 | mode_manager.log | `계획 수신 — 전환점 2개` → `[1/2] 이륙점 도달` → `드론 변신 요청` → `구간 순서: to_drone → fly → to_rover` → `비행 완료 → FLYING` → `[2/2] 착륙점 도달` → `→ GROUND`. 시뮬에서는 `이륙 전 변신 실패 — … timeout` · `착륙 후 로버 복귀 실패` 경고가 **정상**이다 (암 잔차) |
+| 10 | 전복 | Gazebo 화면 | 상자에 올라타지 않는다 (지역 fly_over 254) |
+| 11 | 도착 | launch.log / RViz | 목표 30 cm 안에서 succeeded |
+| 12 | 바닥 기울기 | floor.txt | `roll` 이 +1.36° 근처, `높이 어긋남` 이 1 cm 이내면 기울기가 원인 (그러면 URDF 좌우 바퀴 높이를 맞춘다) |
+
+`dumps/1120/` 을 통째로 넘겨주면 나머지는 거기서 확인한다.
+
+## 3-D. 추정 에너지 세트와 상황별 맵 (2026-11-29)
+
+실기체 실측이 없어 에너지 값을 문헌·물리식으로 추정했다. 세트가 둘이다.
+
+| 세트 | 기체 | 주행 / 비행 | 가중치 | 날아 넘기 시작하는 우회 |
+|---|---|---|---|---|
+| `estimated_v1` (주) | v1 — 6.5 kg, 16 인치 x 4 | 33 W / 1025 W | 0.39 / 0.20 / 0.41 | 약 52 m |
+| `estimated_v0` | v0 — 3.2 kg, 8 인치 x 4 | 29 W / 725 W | 0.44 / 0.20 / 0.36 | 약 47 m |
+
+근거와 결과는 `documents/reports/에너지 추정값과 가중치 튜닝 결과.md`.
+**시뮬 모델(URDF)과 footprint 는 두 세트 모두 v0 형상이다** — v1 URDF 는 아직 없다.
+`default`·`derived` 세트의 값은 근거 없는 자리값이다.
+
+상황별 맵 6개는 `scn_open` · `scn_short_detour` · `scn_blocked` · `scn_mixed` · `scn_loop` · `scn_tall` 이다.
+정의는 `benchmark/four_planner_lab/scenario_defs.py` 한 곳에 있고, 월드는 거기서 만든다.
+
+```bash
+python3 benchmark/four_planner_lab/make_worlds.py     # worlds/scn_*.sdf
+python3 tools/sdf_to_heightmap.py                     # maps/scn_*.heightmap
+./sync.sh build                                       # 새 파일을 설치본에 넣는다
+```
+
+한 번 실행 (시뮬 + 변신·모드 관리자 + 목표 전송 + 기록 + 종료):
+
+```bash
+DROBOT_ENERGY=estimated_v1 DROBOT_LAUNCH_ARGS="use_prior_map:=true slam:=false" ./sync.sh run scn_mixed
+```
+
+- `DROBOT_LAUNCH_ARGS` 는 launch 에 그대로 넘어간다. 비행이 들어가는 맵은 `use_prior_map:=true slam:=false` 가 필요하다 (3-B, 3-C).
+- `slam:=false` 가 들어 있으면 mode_manager 에 `pause_slam_during_flight:=false` 가 자동으로 붙는다.
+- 없는 세트 이름을 주면 launch 가 바로 멈춘다 (예전에는 조용히 default 로 돌았다).
+- 결과는 `benchmark/results/sim_<월드>_<세트>.json`, 한 줄 요약은 `data/trial_summary.csv`.
+
+네 방식(로버 only · 드론 only · 최단거리 하이브리드 · 제안) 비교는 오프라인 계산이다:
+
+```bash
+python3 benchmark/four_planner_lab/scenarios.py /tmp/s.json estimated_v1
+python3 benchmark/four_planner_lab/tune_weights.py 33 1025 0.2      # 가중치 튜닝 다시 돌리기
+```
+
+---
+
+## 4. 함정 (전부 실제로 겪은 것)
+
+### 4-1. Gazebo 가 조용히 멈춘다
+
+증상: `gz 토픽 0`, `/clock` 안 나옴, Nav2 는 정상인데 아무것도 안 움직임.
+로그 마지막 줄이 `Loading plugin [gz-rendering-ogre]`.
+
+원인 두 가지를 찾아 고쳤다.
+
+- **렌더 엔진 — 판단이 틀렸었다 (2026-10-02 정정)**: 처음엔 `ogre2` 가 RTX 5070 Ti 에서
+  멈춘다고 보고 월드 12개를 `ogre`(v1) 로 바꿨다. 그런데 아래 `-u` 문제를 고친 뒤 다시 재니
+  `ogre2` 가 3/3 정상이었다. 두 원인을 동시에 고쳐서 섞어 판단한 것이다.
+  지금은 launch 가 `render_engine:=ogre2` 를 기본으로 월드 사본에 덮어쓴다 (track-b).
+  `ogre`(v1) 는 RTX 4070 SUPER 에서 라이다가 모든 빔에 0.5 m 를 내 쓸 수 없었다.
+- **실행 사용자 — 이것도 지금은 재현되지 않는다 (2026-10-02 정정)**: 처음엔 `-u` 로 띄우면
+  멈추고 root 면 된다고 봤다. ogre2 기준으로 `-u` 도 3/3 정상이었다.
+  그래도 시뮬은 root 로 띄운다 — 붙는 도구(mode_manager·record_run·확인 명령)가 전부
+  root 라서 같은 사용자여야 하기 때문이다 (4-9). **빌드는 `-u` 를 유지한다**
+  (산출물이 root 소유가 되면 호스트에서 못 지운다).
+
+재발하면 진단 스크립트를 쓴다.
+
+```bash
+docker exec drobot_ros2 bash /app/tools/diag_gz.sh world   # 월드만
+docker exec drobot_ros2 bash /app/tools/diag_gz.sh file    # + 로봇(-file)
+docker exec drobot_ros2 bash /app/tools/diag_gz.sh topic   # + 로봇(-topic)
+```
+
+**이미 제거한 가설 — 다시 밟지 말 것**: LD_LIBRARY_PATH, GZ_SIM_RESOURCE_PATH,
+HOME, 브리지와 카메라 구독, WorldControl unpause, 스폰 타이밍, 스폰 방식,
+UID 그룹과 /dev/dri 권한, 컨테이너·GPU 재시작, 노드 기동 지연.
+
+### 4-2. 고친 게 반영 안 된 채로 시험하게 된다
+
+오늘 세 번 당했다. 매번 "고쳤는데 안 된다" 로 한참을 돌았다.
+
+- `PKGS` 에 패키지가 빠져 있어 설치본이 안 바뀜 → `drobot_bringup`·`description` 추가함
+- 데탑이 옛 브랜치에 있었음 → **`git pull` 먼저**
+- `worlds/` 가 rsync 제외였음 → 제외를 풀고 LFS 포인터 검사로 대체함
+
+**바꾼 걸 시험하기 전에 설치본에 들어갔는지 확인하는 습관을 들일 것.**
+
+```bash
+grep -m1 render_engine ~/Desktop/drobot-research/sim.log   # [INFO] render_engine=ogre2 -> ...
+```
+
+월드 파일에는 아직 `ogre` 가 적혀 있지만 launch 가 사본을 만들어 덮어쓴다.
+그래서 설치본 월드를 grep 하면 안 되고, 실제로 쓴 값은 `sim.log` 에서 본다.
+
+### 4-3. 파이프에 물리면 출력이 안 보인다
+
+`ros2 topic hz`, `ros2 topic echo`, `gz sim` 을 `| head` 나 `| grep` 에 물리면
+블록 버퍼링 때문에 `timeout` 으로 죽일 때 출력이 통째로 사라진다.
+**파일로 받고 나서 읽을 것.**
+
+```bash
+timeout 6 ros2 topic hz /clock > /tmp/hz.txt 2>&1; cat /tmp/hz.txt
+```
+
+`--once` 는 정상 종료하므로 파이프에 물려도 된다.
+
+### 4-4. pkill 이 자기 자신을 죽인다
+
+`pkill -f "gz sim"` 은 명령줄에 "gz sim" 이 들어 있는 **자기 셸까지** 죽인다.
+대괄호를 쓴다: `pkill -f "gz[ ]sim"`.
+
+### 4-5. GUI 는 원격에서 쓰지 말 것
+
+Gazebo GUI + RViz 가 X 서버와 GPU 를 점유해 원격 데스크톱 입력이 먹통이 되고
+SSH 까지 끊긴 전례가 두 번 있다. 데탑 앞에 직접 앉아 있을 때만 쓴다.
+
+이미 떠 있는 headless 서버에 GUI 만 붙이려면 (서버는 그대로 산다):
+
+```bash
+docker exec -it -e DISPLAY=:0 drobot_ros2 bash -lc '
+  source /opt/ros/jazzy/setup.bash
+  ruby /opt/ros/jazzy/opt/gz_tools_vendor/bin/gz sim -g --force-version 8
+'
+```
+
+---
+
+## 4-6. 화면으로 보기 (Gazebo / RViz)
+
+둘 다 **이미 떠 있는 시뮬에 붙는** 방식이다. 시뮬을 다시 띄울 필요 없고,
+창을 닫아도 서버는 계속 돈다. 실패하면 Ctrl+C 로 빠지면 된다.
+
+⚠ **원격 작업 중이면 쓰지 말 것** (4-5 참고). 데탑 앞에 앉아 있을 때만.
+
+### RViz — 로봇·맵·경로·TF (이쪽을 먼저 권함)
+
+```bash
+docker exec -it -e DISPLAY=:0 drobot_ros2 bash -lc '
+  source /opt/ros/jazzy/setup.bash && source /app/install/setup.bash
+  rviz2 -d /app/src/drobot_bringup/config/navigation/display.rviz --ros-args -p use_sim_time:=true
+'
+```
+
+보이는 것: RobotModel · LaserScan · Map · Path · TF · MarkerArray(시작/목표)
+
+`use_sim_time:=true` 를 빼면 안 된다. TF 는 시뮬 시각으로 찍히는데 RViz 가 벽시계로
+찾아서 로봇 모델이 '변환 없음' 으로 나온다 (런치는 이 값을 넘기지만 따로 붙일 때는 직접 줘야 한다).
+
+경로 비교만 볼 때는 전용 설정이 있다.
+
+```bash
+  rviz2 -d /app/src/drobot_bringup/config/navigation/paths_view.rviz --ros-args -p use_sim_time:=true
+```
+
+### Gazebo GUI — 3D 월드
+
+```bash
+docker exec -it -e DISPLAY=:0 drobot_ros2 bash -lc '
+  source /opt/ros/jazzy/setup.bash
+  ruby /opt/ros/jazzy/opt/gz_tools_vendor/bin/gz sim -g --force-version 8
+'
+```
+
+`-g` 는 **GUI 만** 띄워서 돌고 있는 서버에 붙는다.
+
+창이 안 뜨거나 멈추면 GUI 쪽 렌더 엔진이 `ogre2` 라서일 수 있다
+(센서용은 월드에서 `ogre` 로 고쳤지만 GUI 는 별도 설정을 쓴다).
+
+```bash
+  ruby /opt/ros/jazzy/opt/gz_tools_vendor/bin/gz sim -g --render-engine ogre --force-version 8
+```
+
+### 화면이 안 뜰 때
+
+```bash
+echo $DISPLAY                       # 호스트의 디스플레이 번호 확인
+xhost +local:docker                 # 컨테이너에 X 접근 허용 (호스트에서)
+```
+
+`DISPLAY` 가 `:0` 이 아니면 위 명령의 `-e DISPLAY=:0` 을 그 값으로 바꾼다.
+
+### 멈췄을 때 복구
+
+```bash
+./sync.sh stop        # SSH 로 들어가서
+```
+
+---
+
+## 4-7. 높이나 cost 가 이상할 때
+
+2026-10-02 에 빈 바닥이 0.25 m 로 보여 하루를 썼다. 원인은 URDF 의
+`base_footprint` 높이였다 (HANDOFF 2절).
+
+**URDF 를 바꿨으면** 맥에서 바로 확인한다 (ROS 불필요). `OK` 가 나와야 한다.
+
+```bash
+python3 tools/urdf_ground_check.py
+```
+
+**센서 점이 전역 어디에 떨어지는지** — 빈 바닥은 z ≈ 0 이어야 한다.
+
+```bash
+python3 /app/tools/cloud_probe.py --frame map --min-z -0.5 --max-z 3.0
+```
+
+**costmap 값을 읽을 때** — `/global_costmap/costmap` 토픽은 쓰지 말 것.
+Nav2 가 0~255 를 0~100 으로 환산해서 rover(100)=39, fly_over(200)=77, LETHAL=100 으로
+보이고 inflation 과 구분이 안 된다. 프로브는 원본(`costmap_raw`)을 읽는다.
+
+```bash
+python3 /app/tools/costmap_probe.py --x0 2.12 --y0 1.5 --x1 2.12 --y1 5.0              # master — 플래너는 충돌만 본다
+python3 /app/tools/costmap_probe.py --topic /global_costmap/elevation_layer_raw \
+  --x0 2.12 --y0 1.5 --x1 2.12 --y1 5.0                                                # 플래너가 읽는 지형 등급
+python3 /app/tools/costmap_probe.py --mode elevation --x0 2.12 --y0 1.5 --x1 2.12 --y1 5.0   # 높이 (m)
+```
+
+플래너는 지형을 `elevation_layer_raw` 에서, 충돌(253·254)만 master 에서 읽는다.
+같은 칸이 master 에서는 `free` 인데 지형 격자에서는 `미관측` 일 수 있다 —
+장애물 윗면이 그렇다. 플래너는 그런 칸으로 주행은 하지만 착륙은 하지 않는다.
+
+`elevation_grid` 는 cost 가 아니라 **높이**다 (`--mode elevation`).
+
+**플래너가 '해 없음' 을 낼 때** (2026-11-29) — 플래너가 그 순간의 master·레이어별 cost,
+높이, 지상·이륙·착륙 가능 칸, 탐색이 닿은 칸을 `dumps/planfail/planfail_*.bin` 에 남긴다
+(`failure_dump_dir`, 실행한 위치 기준 — 저장소 루트에서 띄울 것. 한 번 띄울 때 최대 20 개).
+로그에 `해 없음 순간의 지도·탐색 범위를 남겼다: …` 가 찍히면:
+
+```bash
+python3 tools/plan_failure_view.py dumps/planfail/planfail_<시각>_1.bin --around 11.6 9.3 --radius 2
+```
+
+탐색이 닿은 영역(파랑 지상 · 주황 공중) 바로 바깥의 막힌 칸(빨강)이 왜 막혔는지
+(어느 레이어의 253·254 인지, 여유 부족인지) 개수로 찍고 같은 이름의 `.png` 를 남긴다.
+타임아웃·취소는 남기지 않는다 — 막힌 게 아니라 시간이 모자란 것이다.
+
+---
+
+## 4-8. 시뮬을 두 개 띄우면 시간이 거꾸로 간다
+
+2026-10-02 에 겪었다. 헤드리스 시뮬(`sync.sh sim`)이 떠 있는 채로 GUI 런치를 하나 더
+띄웠더니 Gazebo 서버와 브리지가 둘씩 생겨 `/clock` 이 두 값을 오갔다.
+
+증상: 모든 노드가 `Detected jump back in time. Clearing TF buffer.` 를 초당 수백 번
+낸다. RViz 는 그때마다 리셋돼 **로봇 모델이 처음엔 보이다가 사라진다.**
+EKF·SLAM·Nav2 도 두 벌이라 무엇을 재든 믿을 수 없다.
+기동 중에 겹치면 Nav2 기동이 실패한다 (`Failed to bring up all requested nodes.
+Aborting bringup.`). bt_navigator 가 inactive 로 남아 **RViz 의 Goal Pose 가 먹지 않는다.**
+나중에 두 번째 런치를 꺼도 이 상태는 돌아오지 않는다 — 다시 띄워야 한다.
+
+`sync.sh sim` 끼리는 안 겹친다 (`stop_sim` 이 먼저 다 죽인다). 겹친 건 `sync.sh` 를 거치지
+않고 `ros2 launch` 를 직접 띄웠을 때다. 런치는 `sync.sh` 로만 띄운다.
+
+확인:
+
+```bash
+docker exec drobot_ros2 bash -lc 'source /opt/ros/jazzy/setup.bash; ros2 topic info /clock | grep Publisher'
+# Publisher count: 1 이어야 한다
+docker exec drobot_ros2 bash -c 'ps -eo pid,lstart,cmd | grep "[g]z sim"'   # 한 줄이어야 한다
+```
+
+화면이 필요하면 **새로 런치하지 말고 떠 있는 시뮬에 붙는다** (4-6). 처음부터 GUI 로
+띄우려면 `./sync.sh stop` 으로 끈 다음 `./sync.sh sim <world> <planner> gui`.
+
+---
+
+## 4-9. ROS 노드는 같은 사용자로 띄운다
+
+2026-10-02 에 겪었다. 시뮬(root) 에 record_run 을 `-u`(사용자)로 붙였더니 액션 서버는
+'발견' 했지만 토픽을 하나도 못 받았고, 보낸 목표는 bt_navigator 에 닿지도 않았다
+(bt_navigator 로그에 수신 기록 없음). 반대로 사용자로 띄운 시뮬에 root 쪽 `ros2 lifecycle get`
+은 빈 응답이었다. DDS(공유메모리) 가 다른 사용자끼리 통신하지 못한 것으로 본다.
+
+규칙: 시뮬·mode_manager·record_run·확인 명령은 전부 `docker exec drobot_ros2 ...`
+(= root) 로. `-u` 는 빌드에만 쓴다. 결과 파일은 끝나고 `chown` 한다 (`sync.sh run` 이 그렇게 한다).
+
+---
+
+## 5. 지금 알려진 문제
+
+| 트랙 | 문제 | 상태 |
+|---|---|---|
+| A | 빈 바닥이 0.25 m 로 측정돼 fly_over 로 분류됨 — URDF `base_footprint_joint` z=0.25 가 원인 (gz 실측 z=-0.2518) | 수정, 시뮬 검증 완료 |
+| 공동 | 카메라(실제 0.36 m)가 0.5 m 장애물 윗면·뒤를 못 봄 → 착륙만 관측 칸으로 제한했다 | **대가: 카메라보다 높은 장애물 뒤로는 날아서 착륙할 수 없다.** 비행이 거의 안 나올 수 있음 — 팀 결정 필요 (HANDOFF 2-2) |
+| B | 플래너가 inflation 값을 지형 등급으로 읽음 — 벽에서 0.45 m 이내가 fly_over 로 읽힘 | 수정, 테스트·시뮬 확인 |
+| B | 출발 칸이 벽 옆(253)이면 계획 실패 (위 수정의 부작용) | track-b 에서 출발점 0.35 m 안 253 완화. 테스트 없음 |
+| B | 컨트롤러에 듬성한 꺾임점 + yaw 0 경로를 넘겨 로봇이 좌우로 흔들림 | track-b 에서 0.05 m 간격·진행 방향 yaw 로 수정 (회전만 76% -> 7%, B 측정) |
+| A | ElevationLayer 가 rolling window 를 지원하지 않아 local costmap 에 높이가 엉뚱하게 쌓임 | track-b 에서 local costmap 에서 제외 (회피). `updateOrigin` 구현이 근본 해결 |
+| B | derived 에서 출발→목표 19.4 m 를 한 번에 날았다 / 휴리스틱이 admissible 하지 않았다 | track-b 에서 비행 1구간 5 m 제약 + 휴리스틱 하한 수정 |
+| B | 경로가 상자·벽에 붙어 로봇이 상자 모서리에 박혔다 (3회 중 2회) | **수정** (`fix/path-clearance`) — 3회 모두 충돌 없음, 상자까지 0.65 m 이상 |
+| C | 비행 착륙 직후 aborted (1회) | 원인 미확인 — 로그를 남기며 재현 필요 |
+| 공동 | `xy_goal_tolerance: 0.75` 라 목표 0.75 m 앞에서 succeeded | **0.30 으로 수정** (checker·DWB 둘 다) — 0.27~0.28 m 에서 도착 |
+| A | 목표 표시 원판(goal_marker)이 지형으로 읽혀 목표 칸이 막힌다 → 목표가 0.3~0.4 m 옮겨짐 | **원판 2 mm 로 수정** (생성기 + 월드 6개) |
+| B | medium_open 에서 로봇이 한 곳을 맴돈다 | 원인: 계획 시간 초과 → 복구가 costmap 삭제 → ElevationLayer 기억 소실 → 벽 뚫는 경로. `clear_on_reset: false` 로 맴돌기는 없앰 |
+| B | **벽을 아는 미로(medium_open)에서 우회 경로를 2 s 안에 못 찾는다** → aborted | 진짜 병목. 휴리스틱 개선·timeout 등 결정 필요 (HANDOFF 0-3) |
+| 공동 | launch 가 출발점 (2, 1)·마커 목표 (2, 10) 를 모든 월드에 고정 — `spawn_positions.yaml` 을 안 읽는다 | 미수정 |
+| B | 경로 여유 비용이 계획 시간을 2~7 배 늘린다 (휴리스틱에 안 들어감) | 큰 맵에서 가중치·timeout 조정 검토 |
+| B | 플래너가 21 cm 구간에 이착륙을 건다 (전환 1회 11.2 Wh) | 바닥 수정 후 재측정 필요 |
+| B | 재계획이 잦고 전환점이 매 계획마다 튄다 | 바닥 수정 후 재측정 필요 |
+| B | 착륙점이 장애물 한가운데로 잡힌다 | 원인은 미관측 → free. 위 착륙 제한으로 대응, 재측정 필요 |
+| 공동 | 설정 파일의 에너지 값 31개가 전부 버려져 `DROBOT_ENERGY=derived` 가 적용되지 않았다 (이전 derived 기록은 default 로 계획된 것) | 수정 (`fix/floor-offset`) — derived 결과는 다시 낼 것 |
+| B | `scripts/test_maps.py` 린터 실패 (flake8 94 · pep257 2, 대부분 작은따옴표 규칙) | 동작 무관, 미수정 |
+| A | 렌더 엔진 — RTX 5070 Ti 에서 ogre2 가 멈춘다던 판단 | 틀렸음. ogre2 3/3 정상 (2026-10-02). 기본값 ogre2 |
+| 공동 | `angular_dist_threshold: 0.1`(5.7°)이라 제자리 회전이 수렴하지 못하고 yaw 회전이 과다했다 | 0.785(45°)로 수정 (`fix/floor-offset`), 재측정 필요 |
+| 공동 | 규약은 TF 를 `base_link` 로 정했는데 실제는 `base_footprint` (바닥 수정 후 둘은 같은 자리) | 문서만 맞추면 됨 |
+| C | `sync.sh stop` 이 mode_manager·record_run 을 안 꺼서 관리자가 중복됐다 / `sync.sh run` 이 record_run 을 `-u` 로 띄워 통신 불가 / mode_manager 없이 돌아 비행이 실행되지 않았다 | 수정 (2026-10-02) |
+| C | INA226 실측 — 지금은 `reference_power.yaml` 추정값 | Phase 2 |
+
+상세와 근거는 `HANDOFF.md` 2절·3절.

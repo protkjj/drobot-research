@@ -1,0 +1,15 @@
+{
+ "base": "default",
+ "fields": {
+  "ground_wh_per_m": 0.030555555555555555,
+  "air_wh_per_m": 0.5694444444444444,
+  "hover_power_w": 1025.0,
+  "takeoff_wh": 1.4236111111111112,
+  "landing_wh": 1.1388888888888888,
+  "wh_per_altitude_m": 0.035425,
+  "w_energy": 0.7,
+  "w_switch": 0.2,
+  "w_time": 0.1
+ },
+ "note": "v1 추정 에너지 + 가중치 프리셋 energyfirst"
+}

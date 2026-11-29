@@ -15,23 +15,37 @@ worlds:
 
   # 벤치마크 맵 (benchmark/export_sdf.py 로 생성)
   # 원본 정의: benchmark/envs/heightmap.py
-  # goal 은 RViz 에서 2D Goal Pose 로 찍는다 (아래 주석 참고)
-  easy_open:        {x: 1.5, y: 7.0}    # goal (18.5, 7.0)
-  easy_corridor:    {x: 1.5, y: 7.0}    # goal (18.5, 2.0)
-  medium_open:      {x: 1.5, y: 7.0}    # goal (20.5, 7.0)
-  medium_corridor:  {x: 1.5, y: 7.0}    # goal (20.5, 2.0)
-  hard_open:        {x: 1.5, y: 8.0}    # goal (22.5, 8.0)
-  hard_corridor:    {x: 1.5, y: 8.0}    # goal (22.5, 8.0)
+  # navigation.launch.py 가 x·y 로 스폰하고 goal 쪽을 보게 돌린다. goal 은 표시용 원판 위치이고
+  # 실제 목표는 RViz 에서 찍는다 (2026-11-29 부터 launch 가 이 파일을 읽는다 — 예전엔 고정값).
+  easy_open:        {x: 1.5, y: 7.0, goal_x: 18.5, goal_y: 7.0}
+  easy_corridor:    {x: 1.5, y: 7.0, goal_x: 18.5, goal_y: 2.0}
+  medium_open:      {x: 1.5, y: 7.0, goal_x: 20.5, goal_y: 7.0}
+  medium_corridor:  {x: 1.5, y: 7.0, goal_x: 20.5, goal_y: 2.0}
+  hard_open:        {x: 1.5, y: 8.0, goal_x: 22.5, goal_y: 8.0}
+  hard_corridor:    {x: 1.5, y: 8.0, goal_x: 22.5, goal_y: 8.0}
 
   # 독립연구 통제 맵 (src/drobot_hybrid_planner/scripts/test_maps.py 로 생성)
-  # 6x11m 방에 단일 장애물, 높이만 독립변수로 바꾼 6종.
+  # 6x11m 방에 단일 장애물, 높이만 독립변수로 바꾼 6종 + 틈만 바꾼 3종.
   # 시작·목표는 .npz 의 start_m / goal_m 과 같다 — 셋이 어긋나면 안 된다.
-  base_map_h0.05:   {x: 2.0, y: 1.0}    # goal (2.0, 10.0)
-  base_map_h0.3:    {x: 2.0, y: 1.0}    # goal (2.0, 10.0)
-  base_map_h0.5:    {x: 2.0, y: 1.0}    # goal (2.0, 10.0)
-  base_map_h1:      {x: 2.0, y: 1.0}    # goal (2.0, 10.0)
-  base_map_h1.8:    {x: 2.0, y: 1.0}    # goal (2.0, 10.0)
-  base_map_h2.5:    {x: 2.0, y: 1.0}    # goal (2.0, 10.0)
+  base_map_h0.05:        {x: 2.0, y: 1.0, goal_x: 2.0, goal_y: 10.0}
+  base_map_h0.3:         {x: 2.0, y: 1.0, goal_x: 2.0, goal_y: 10.0}
+  base_map_h0.5:         {x: 2.0, y: 1.0, goal_x: 2.0, goal_y: 10.0}
+  base_map_h1:           {x: 2.0, y: 1.0, goal_x: 2.0, goal_y: 10.0}
+  base_map_h1.8:         {x: 2.0, y: 1.0, goal_x: 2.0, goal_y: 10.0}
+  base_map_h2.5:         {x: 2.0, y: 1.0, goal_x: 2.0, goal_y: 10.0}
+  base_map_h0.5_nogap:   {x: 2.0, y: 1.0, goal_x: 2.0, goal_y: 10.0}
+  base_map_h0.5_narrow:  {x: 2.0, y: 1.0, goal_x: 2.0, goal_y: 10.0}
+  base_map_h0.5_narrow1: {x: 2.0, y: 1.0, goal_x: 2.0, goal_y: 10.0}
+
+  # 상황별 맵 (benchmark/four_planner_lab/make_worlds.py 로 생성, 정의는 scenario_defs.py)
+  # 로버 only · 드론 only · 최단거리 하이브리드 각각에 대해 제안 방식이 갈리는 상황 6개.
+  # 좌표는 scenario_defs.py 와 같아야 한다 — make_worlds.py 가 넣을 줄을 찍어 준다.
+  scn_open:           {x: 1.0, y: 3.0, goal_x: 19.0, goal_y: 3.0}
+  scn_short_detour:   {x: 1.0, y: 3.0, goal_x: 19.0, goal_y: 3.0}
+  scn_blocked:        {x: 1.0, y: 3.0, goal_x: 19.0, goal_y: 3.0}
+  scn_mixed:          {x: 1.0, y: 3.0, goal_x: 19.0, goal_y: 3.0}
+  scn_loop:           {x: 11.0, y: 1.5, goal_x: 16.0, goal_y: 1.5}
+  scn_tall:           {x: 1.0, y: 3.0, goal_x: 19.0, goal_y: 3.0}
 
 # world 목록에 없는 맵은 이 좌표 사용
 default: {x: 0.0, y: 1.5}

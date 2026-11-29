@@ -6,6 +6,14 @@ mode_manager:
     # 정지 확인 — 선속도가 이 값 미만이어야 전환 허용
     velocity_threshold: 0.05  # m/s
 
+    # 이륙점에 닿은 뒤 서기를 기다리는 최대 시간 (2026-11-29). 반경에 들어오면 STOPPING 으로
+    # 바꾸고 Nav2 컨트롤러(drobot_nav2_plugins::ModeAwareController)가 0 속도를 낸다.
+    # 속도가 velocity_threshold 아래가 되면 변신을 시작한다. 넘으면 경고하고 그대로 이륙한다.
+    stop_timeout: 3.0  # seconds
+    # 달리는 중이면 이륙점에서 이 거리 안에 들어오거나, 가장 가까이 지난 뒤에 선다.
+    # 반경(arrival_radius)에 들어오자마자 서면 이륙점 0.31 m 앞에 서서 비행이 길어졌다.
+    stop_radius: 0.10  # meters
+
     # 전환 쿨다운 — 착륙 후 최소 대기 시간
     cooldown_after_landing: 3.0  # seconds
 
@@ -20,3 +28,83 @@ mode_manager:
 
     # 천장 여유 최소값 — 로봇 상단 기준
     min_ceiling_clearance: 0.5  # meters
+
+    # ===== 전환 지점 판정 =====
+    # 전환점에 이만큼 가까워지면 "도달"로 본다.
+    # 너무 작으면 컨트롤러가 지나쳐버려 전환을 놓치고,
+    # 너무 크면 엉뚱한 곳에서 이륙한다. 주행 해상도(0.1 m)의 3~4배로 잡았다.
+    arrival_radius: 0.35  # meters
+
+    # 이착륙 실행 백엔드
+    #   sim — PX4 없이 시뮬에서 전환 (현재. 시뮬에 멀티콥터 물리가 없다)
+    #   px4 — Phase 2 실물 오프보드
+    backend: "sim"
+
+    # ===== 좌표 프레임 =====
+    # 저장소 전체가 base_footprint 를 쓴다. 인터페이스 규약 ① 을 base_footprint 로
+    # 개정하기로 했다 (2026-11-20, documents/REQUIREMENTS_TRACE.md D-4).
+    base_frame: "base_footprint"
+    map_frame: "map"
+
+    # ===== 배터리 (인터페이스 규약 C -> C) =====
+    # energy_logger 가 /battery_state 로 내고 여기서 받는다.
+    # 용량은 팩 사양 — 실측으로 교체할 것                        ← 실측
+    battery_capacity_wh: 100.0
+
+    # 배터리를 모를 때 이륙을 막을지.
+    #   false — 시뮬. INA226 이 없어 present=false 로만 오므로 막으면 아무것도 못 한다
+    #   true  — 실물(Phase 2). 모르는 채로 띄우면 안 된다
+    require_battery: false
+
+    # ===== 변신 (이륙 직전 / 착륙 직후) =====
+    # transform_manager(drobot_controller) 의 서비스를 부른다. 순서와 실패 처리는
+    # flight_sequence.py. 이 노드가 변신까지 맡으므로 mode_switch_executor 는
+    # 같이 띄우지 않는다 (같은 전환점에서 변신이 두 번 걸린다).
+    use_transform: true
+    # false — 시뮬. 실패해도 경고하고 계속한다. 암이 마찰 때문에 목표각에 늘
+    #         못 미쳐(잔차 0.15~0.30 rad) transform_manager 가 매번 timeout 을 준다
+    # true  — 실물. 이륙 전 변신이 실패하면 뜨지 않는다. 착륙 뒤 복귀가 실패하면
+    #         지상 속도 제한을 풀지 않는다
+    require_transform_success: false
+    transform_timeout: 15.0          # s — transform_manager 의 timeout(8 s) 보다 길게
+    transform_to_drone_service: "/transform_to_drone"
+    transform_to_rover_service: "/transform_to_rover"
+    # 같은 이륙 자리에서 이만큼 실패하면 거기서는 더 시도하지 않는다. 0 = 제한 없음.
+    # 실패하면 로봇이 이륙점에 그대로 서 있어 몇 초마다 끝없이 재시도했다.
+    max_takeoff_attempts: 3
+
+    # ===== 비행 실행 (단계 2) =====
+    # 시뮬에 멀티콥터 물리가 없어 Gazebo 모델 자세를 직접 쓴다.
+    # 이것은 비행 시뮬레이션이 아니라 운동학 재생이다 — backends.py 참고.
+    world: "base_map_h0.5"      # set_pose 서비스 경로에 들어간다
+    model_name: "drobot"
+
+    # animate — dt 마다 자세를 다시 박는다. Nav2 가 로봇을 밀어내는 걸 덮는다
+    # hop     — 이륙 대기 / 한 번 이동 / 착륙 대기. 전송이 느릴 때(CLI) 쓴다
+    flight_style: "animate"
+    flight_dt: 0.05             # s, animate 간격 (20Hz)
+
+    # ⚠ energy_params.yaml 과 같아야 하는 값. 다르면 계획과 실행이 어긋난다.
+    #    시작할 때 자동으로 대조해서 불일치면 경고가 뜬다 (_check_ssot).
+    takeoff_time: 5.0           # s  = energy_params mode_switch.takeoff_time
+    landing_time: 4.0           # s  = energy_params mode_switch.landing_time
+    flight_speed: 0.5           # m/s = energy_params air_mode.speed
+
+    # 비행 중 지상 컨트롤러 묶기 (목표를 취소하지 않고 속도만 제한)
+    # ⚠ 0 은 쓰면 안 된다 — Nav2 에서 speed_limit 0.0 은 '제한 해제' 다.
+    flight_speed_limit_pct: 1.0   # % of max
+    speed_limit_topic: "/speed_limit"
+
+    # ===== 비행 뒤 위치추정 재설정 ("SLAM 재개") =====
+    # set_pose 로 로봇을 옮기면 EKF 가 따라오지 못한다 — 순간이동은 IMU 에
+    # 가속도를 남기지 않아 EKF 가 걸러낸다. 그러면 TF 가 옛 자리를 가리키고
+    # Nav2 가 로봇이 안 움직였다고 믿어 목표를 포기한다 (실측 확인).
+    reset_localization_after_flight: true
+    ekf_set_pose_service: "/set_pose"
+
+    # 비행 중 SLAM 정지 (인터페이스 규약 ①: "비행 중 정지, 착륙 후 재보정")
+    # 순간이동으로 스캔이 2.3 m 점프하면 slam_toolbox 가 매칭을 포기하고
+    # map->odom 을 옛 타임스탬프로 계속 재발행한다. TF 가 그걸 거부하면
+    # (TF_OLD_DATA) Nav2 전체가 변환을 못 얻어 목표를 포기한다 (실측 확인).
+    pause_slam_during_flight: true
+    slam_pause_service: "/slam_toolbox/pause_new_measurements"

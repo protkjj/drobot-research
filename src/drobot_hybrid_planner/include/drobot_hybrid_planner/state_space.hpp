@@ -74,16 +74,27 @@ enum Mode : uint8_t { GROUND = 0, AIR = 1 };
 ///       - 그 비행 구간 내내 같은 고도를 유지하며
 ///       - 착륙할 때 내려온다
 ///     실제 드론 운용(장애물 앞에서 미리 상승 후 수평 통과)과 일치한다.
+///
+/// fbin / flown — 비행 한 구간의 수평 거리 (max_flight_segment 제약).
+///     flown 은 이륙 후 지금까지 난 정확한 거리(m)다. 제약 검사는 이걸로 한다.
+///     fbin 은 flown 을 flight_distance_bin 단위로 자른 구간 번호이고
+///     상태 구분(index, ==)에 들어간다. 정확한 거리를 상태로 쓰면 0.05 m 격자에서
+///     5 m 가 수백 칸이라 상태공간이 그만큼 커진다. 구간으로 묶으면 같은 구간 안에서
+///     g 가 큰 쪽이 버려질 때만 최적성이 조금 손해를 본다. 제약 자체는 항상 지킨다.
+///     GROUND 일 때는 둘 다 0.
 struct State
 {
   unsigned int mx = 0;
   unsigned int my = 0;
   uint8_t mode = GROUND;
   uint8_t level = 0;
+  uint8_t fbin = 0;
+  float flown = 0.0f;   ///< index·== 에 안 들어간다
 
   bool operator==(const State & o) const
   {
-    return mx == o.mx && my == o.my && mode == o.mode && level == o.level;
+    return mx == o.mx && my == o.my && mode == o.mode && level == o.level &&
+           fbin == o.fbin;
   }
 };
 
@@ -95,8 +106,16 @@ public:
   virtual ~TerrainSource() = default;
   /// 셀의 지형 높이 (m). 통과 불가면 매우 큰 값을 돌려준다.
   virtual double heightAt(unsigned int mx, unsigned int my) const = 0;
-  /// 로버가 이 셀에 있을 수 있는가
+  /// 로버가 이 셀에 있을 수 있는가 (지형 기준)
   virtual bool roverTraversable(unsigned int mx, unsigned int my) const = 0;
+
+  /// 로버 footprint 가 이 셀에서 장애물과 겹치는가 — 지형과 별개인 '충돌' 판정.
+  /// 기본은 '안 겹친다'. 등급만 아는 구현은 지금처럼 동작한다.
+  virtual bool collides(unsigned int /*mx*/, unsigned int /*my*/) const {return false;}
+
+  /// 센서가 이 셀을 실제로 본 적이 있는가. 착륙 판정에 쓴다 (ProblemSpec::landingOk).
+  /// 기본은 '봤다'. 관측 여부를 모르는 구현은 지금처럼 동작한다.
+  virtual bool observed(unsigned int /*mx*/, unsigned int /*my*/) const {return true;}
 };
 
 /// Costmap2D 의 cost 값을 등급으로 읽어 대표 높이를 돌려주는 구현.
@@ -131,6 +150,80 @@ private:
 };
 
 
+/// 지형 등급은 ElevationLayer 자체 격자에서, 충돌은 master costmap 에서 읽는 구현.
+/// (COST_HEIGHT_CONTRACT.md 의 권고 (b-0))
+///
+/// 왜 CostmapTerrainSource 로는 안 되나
+///     master costmap 은 레이어 결과를 합친 것이라 inflation 값이 섞여 있다.
+///     cost 를 등급으로 읽으면 inflation 이 '지형'이 된다. 이 저장소 global
+///     costmap 설정에서는 벽 옆 0.45 m 가 fly_over(날아야 하는 땅),
+///     1.0 m 까지가 0.15 m 턱으로 읽혔다.
+///     ElevationLayer 자체 격자에는 inflation 전 등급(0/100/200/254)만 있다.
+///
+/// 읽는 규칙
+///     높이   등급 격자의 대표 높이. 미관측(255)은 평지로 본다 — 주행은 낙관
+///            (track_unknown_space: false 일 때 master 가 주던 것과 같다).
+///            단 master 가 LETHAL(254)이면 통과 불가 — 비행도 막는다.
+///     충돌   master 가 INSCRIBED(253)·LETHAL(254) 면 footprint 가 장애물과 겹친다.
+///            Nav2 순정 플래너와 같은 의미다. NO_INFORMATION(255)은 충돌로 치지 않는다.
+///     관측   등급 격자가 255 가 아니면 본 셀이다. 착륙은 본 셀에만 한다 (보수).
+class LayerTerrainSource : public TerrainSource
+{
+public:
+  using Config = CostmapTerrainSource::Config;
+
+  /// grade  : 등급 격자 (ElevationLayer — CostmapLayer 라 자기 Costmap2D 를 갖는다)
+  /// master : 합쳐진 costmap (충돌 판정용). 둘은 같은 격자 크기여야 한다.
+  LayerTerrainSource(
+    nav2_costmap_2d::Costmap2D * grade, nav2_costmap_2d::Costmap2D * master,
+    const Config & cfg)
+  : grade_(grade), master_(master), cfg_(cfg) {}
+
+  double heightAt(unsigned int mx, unsigned int my) const override;
+  bool roverTraversable(unsigned int mx, unsigned int my) const override;
+  bool collides(unsigned int mx, unsigned int my) const override;
+  bool observed(unsigned int mx, unsigned int my) const override;
+
+  /// 실제 높이 격자를 붙인다 (ElevationHeightLayer — drobot_costmap_2_5d).
+  ///   값 0 ~ 250 = 높이 / unit_m,  255 = 모름.  등급·master 와 같은 격자 크기.
+  /// 붙이면 heightAt 이 등급의 대표 높이(fly_over 0.60 m) 대신 잰 높이를 돌려준다.
+  /// 등급이 254 이거나 master 가 LETHAL 이면 여전히 통과 불가, 높이를 모르면 등급으로 떨어진다.
+  /// 대표값으로는 0.6 m 넘는 장애물 위로 충돌 고도가 나왔다 (COST_HEIGHT_CONTRACT.md 4 절).
+  void setHeightGrid(nav2_costmap_2d::Costmap2D * height, double unit_m)
+  {
+    height_ = height;
+    height_unit_ = unit_m;
+  }
+  bool hasHeightGrid() const {return height_ != nullptr;}
+
+  /// (mx, my) 에서 radius_cells 안의 INSCRIBED(253) 는 충돌로 치지 않는다.
+  ///
+  /// 로봇이 이미 벽에 붙어 서 있으면(제어 오차·SLAM 보정) 출발 칸부터 253 이라
+  /// '시작점이 로버가 설 수 없는 셀' 로 계획이 통째로 실패했다 (base_map_h0.5,
+  /// 오른쪽 벽 옆에서 abort). Nav2 순정 플래너도 출발 칸은 따지지 않는다.
+  /// 출발점 주변에서만 '빠져나갈 길' 을 열어 준다. LETHAL(254) 은 그대로 막는다.
+  /// radius_cells 가 0 이면 해제.
+  void relaxInscribedAround(unsigned int mx, unsigned int my, unsigned int radius_cells)
+  {
+    relax_mx_ = mx;
+    relax_my_ = my;
+    relax_r_ = radius_cells;
+  }
+
+private:
+  bool relaxed(unsigned int mx, unsigned int my) const;
+
+  nav2_costmap_2d::Costmap2D * grade_;
+  nav2_costmap_2d::Costmap2D * master_;
+  nav2_costmap_2d::Costmap2D * height_ = nullptr;
+  double height_unit_ = 0.01;
+  Config cfg_;
+  unsigned int relax_mx_ = 0;
+  unsigned int relax_my_ = 0;
+  unsigned int relax_r_ = 0;
+};
+
+
 /// 이동 방식(modal) — 장애물을 만났을 때 '어떻게 넘어가느냐'로 나뉜다.
 ///
 ///   modal          우회   밟고넘기   비행
@@ -155,11 +248,54 @@ public:
   struct Params
   {
     double flight_clearance = 0.8;    ///< 비행 고도 = 지형높이 + 이 값
+    /// 비행 고도 후보를 만들 때 지형 높이를 이 간격으로 올림해 묶는다 (m, 0 = 묶지 않음).
+    /// 등급 높이(3~4 개)를 쓸 때는 필요 없지만, 실제 높이(1 cm 단위)를 쓰면 높이마다
+    /// 후보가 생겨 상태공간이 커진다. 올림이라 묶여도 실제 높이보다 낮게 날지 않는다.
+    double air_level_step = 0.0;
+    /// 더 낮은 후보로 이미 넘을 수 있는 높이에는 새 비행 고도 후보를 만들지 않는다.
+    /// 2026-11-20 시뮬에서 출발점→목표 계획이 6 s 안에 안 끝났다 (35 만 노드). 바닥이
+    /// 몸체 기울기로 1~3.5 cm 떠 보여 0.9 m 후보가 생겼고, 실제로 고른 고도는 늘 0.8 m 라
+    /// 0.9·1.3 m 후보는 탐색만 늘렸다. 대신 장애물 위를 낮게 날 때의 ground effect 비용이
+    /// 커서 더 높이 나는 편이 싼 드문 경우는 놓친다. 기본 꺼짐 (예전 동작).
+    bool prune_air_levels = false;
     double ceiling_height = 2.5;      ///< 천장 높이
     bool allow_diagonal = true;
     bool check_diagonal_corners = true;
     double rover_max_height = 0.15;   ///< 로버 통과 가능 높이 상한
     Modal modal = Modal::Hybrid;      ///< 이동 방식 제한
+    /// 착륙은 센서가 본 셀에만 (TerrainSource::observed).
+    /// 카메라가 못 본 장애물 윗면이 평지로 보여 그 위에 착륙하던 것을 막는다.
+    bool land_only_on_observed = true;
+    /// 카메라가 본 칸 위로만 난다 (2026-11-20). 미관측 칸은 높이를 모르므로 그 위를
+    /// 날 고도를 정할 수 없다. 지상은 여전히 낙관이라 로봇은 가 보고, 센서가 보면
+    /// 재계획에서 비행 구간이 생긴다.
+    bool fly_only_over_observed = true;
+    /// 비행 한 구간 최대 수평 거리 (m). 0 이하면 제한 없음. SSOT max_flight_distance.
+    double max_flight_distance = 0.0;
+    double flight_distance_bin = 0.25;   ///< State::fbin 의 구간 폭 (m)
+    /// 비행 중 몸체 반경 (m). 날 때 중심 칸만이 아니라 이 반경 안 모든 칸이
+    /// '고도 >= 높이 + 최소 여유' 를 만족해야 한다. 0 이면 중심 칸만 본다 (예전 동작).
+    /// 2026-11-29 hard_corridor: 중심만 보니 비행이 3 m 벽 모서리를 5 cm 옆으로 스쳤고,
+    /// 이착륙점도 문 옆 벽 모서리에 붙었다 (REQUIREMENTS_TRACE F-3).
+    double air_body_radius = 0.0;
+
+    /// 경로 여유 (2026-10-02). 기본 0 이면 꺼진다 — 벤치마크·테스트는 예전과 같다.
+    ///
+    /// '장애물' 은 이 modal 의 로버가 설 수 없는 칸이다 (지형 > roverHLimit, LETHAL 포함).
+    /// 그래서 밟고넘기에서는 0.7 m 이하 장애물이 장애물이 아니다 — 다가가 올라탄다.
+    /// 우회·하이브리드에서는 상자(fly_over)도 장애물이라 그 옆을 여유 있게 돈다.
+    double min_ground_clearance = 0.0;   ///< m — 장애물까지 이보다 가까우면 주행·착륙 불가
+    /// 착륙점만 더 넓게 (m). 0 이면 min_ground_clearance 와 같다. 2026-11-29 hard_corridor:
+    /// 중심 0.30 m 만 떨어진 벽·상자 구석에 내려앉아 앞(상자)·뒤(벽)·제자리 회전이 모두
+    /// 충돌로 거부되고 목표를 포기했다. 제자리 회전 반경(외접 0.30) + 여유로 잡는다.
+    double min_landing_clearance = 0.0;
+    /// 이륙점도 장애물에서 이만큼 (m). 0 이면 주행 기준과 같다. 2026-11-29 hard_corridor:
+    /// 0.75 m 상자에서 중심 0.38 m 인 자리에서 비스듬히 서 이륙해, 변신하는 동안 몸체 모서리가
+    /// 상자에 8.6 cm 까지 다가갔다. 팔이 펼쳐지는 변신을 생각해 착륙과 같은 여유를 둔다.
+    double min_takeoff_clearance = 0.0;
+    double clearance_weight = 0.0;       ///< 장애물 바로 옆(min 거리)에서 1 m 당 더하는 비용
+    double clearance_decay = 2.0;        ///< 1/m — 비용 = weight·exp(-decay·(거리 - min))
+    double clearance_range = 1.0;        ///< m — 이보다 멀면 비용 0
   };
 
   ProblemSpec(
@@ -171,7 +307,50 @@ public:
   // ---- 상태 유효성 ---------------------------------------------------
   bool inBounds(unsigned int mx, unsigned int my) const;
   double terrain(unsigned int mx, unsigned int my) const;
+  /// 이 칸 위를 날아도 되나 — 관측 조건 (fly_only_over_observed). 고도 조건은 airOkAt.
+  bool airObservedOk(unsigned int mx, unsigned int my) const;
   bool groundOk(unsigned int mx, unsigned int my) const;
+
+  /// (mx, my) 에서 radius_cells 안의 가장 가까운 groundOk 셀을 (ox, oy) 에 담는다.
+  /// (mx, my) 자체가 groundOk 면 그대로. 없으면 false.
+  bool nearestGroundCell(
+    unsigned int mx, unsigned int my, unsigned int radius_cells,
+    unsigned int & ox, unsigned int & oy) const;
+  /// 공중에서 이 셀로 내려앉을 수 있는가 — groundOk 에 관측 조건을 더한다
+  bool landingOk(unsigned int mx, unsigned int my) const;
+  /// 여기서 이륙해도 되나 — 장애물 거리 조건 (min_takeoff_clearance). 고도 조건은 airOkAt.
+  bool takeoffOk(unsigned int mx, unsigned int my) const;
+
+  // ---- 경로 여유 (Params 의 min_ground_clearance 이하 주석 참고) ------------
+  /// 지금 지형으로 '가장 가까운 장애물까지 거리' 지도를 다시 만든다.
+  /// 지형이 계속 바뀌므로 계획마다 한 번 부른다 (createPlan). 생성자도 한 번 부른다.
+  void updateClearance();
+
+  /// 비행 고도 후보를 지금 지형으로 다시 만든다. 플래너가 계획마다 부른다.
+  /// 생성 시점(플래너 configure)에는 지도가 비어 있어 후보가 평지 위 하나(0.8 m)뿐이다.
+  /// 등급 대표 높이만 쓸 때는 그것으로 충분했지만(fly_over 0.60 + 여유 0.2 = 0.8),
+  /// 실제 높이를 쓰면 그 뒤에 보인 장애물 높이에 맞는 후보가 있어야 한다.
+  void updateAirLevels()
+  {
+    buildAirBody();
+    buildAirLevels();
+  }
+  /// 비행 판정에 쓰는 높이 — 몸체 반경 안의 최대 높이 (air_body_radius 가 0 이면 중심 칸).
+  double airTerrain(unsigned int mx, unsigned int my) const;
+  /// 가장 가까운 장애물까지 거리 (m). 꺼져 있거나 계산 범위 밖이면 매우 큰 값.
+  double clearance(unsigned int mx, unsigned int my) const;
+  /// 이 칸을 1 m 지날 때 더해지는 여유 비용 (꺼져 있으면 0).
+  double clearancePenaltyPerMeter(unsigned int mx, unsigned int my) const;
+  /// 월드 좌표 직선 구간의 여유 비용 — 스무딩한 직선에도 격자 경로와 같은 규칙을 쓰려고.
+  double segmentClearancePenalty(double ax, double ay, double bx, double by) const;
+  /// (mx, my) 에서 radius_cells 안에서는 최소 여유 제약을 풀어 준다 (0 이면 해제).
+  /// 로봇이 이미 장애물 옆에 서 있어도 빠져나갈 길을 열어 주기 위함이다.
+  void relaxClearanceAround(unsigned int mx, unsigned int my, unsigned int radius_cells)
+  {
+    relax_mx_ = mx;
+    relax_my_ = my;
+    relax_r_ = radius_cells;
+  }
 
   // ---- modal 별 능력 --------------------------------------------------
   /// 드론으로 전환해 날 수 있는가
@@ -247,7 +426,8 @@ public:
   {
     const size_t cell =
       static_cast<size_t>(s.my) * costmap_->getSizeInCellsX() + s.mx;
-    const size_t slot = (s.mode == GROUND) ? 0 : (1 + static_cast<size_t>(s.level));
+    const size_t slot = (s.mode == GROUND) ? 0 :
+      (1 + static_cast<size_t>(s.level) * n_fbins_ + s.fbin);
     return cell * slotsPerCell() + slot;
   }
   size_t numStates() const
@@ -255,11 +435,37 @@ public:
     return static_cast<size_t>(costmap_->getSizeInCellsX()) *
            costmap_->getSizeInCellsY() * slotsPerCell();
   }
-  size_t slotsPerCell() const {return 1 + air_levels_.size();}
+  size_t slotsPerCell() const {return 1 + air_levels_.size() * n_fbins_;}
+  /// 비행 거리 제약이 걸려 있는가
+  bool limitsFlight() const {return params_.max_flight_distance > 0.0;}
+  unsigned int numFlightBins() const {return n_fbins_;}
+  /// 휴리스틱이 쓰는 1m 최소 비용 (테스트용)
+  double unitCostMin() const {return unit_cost_min_;}
+  /// (셀, 고도) 쌍의 번호 — 비행 거리 지배 판정용. 0 ~ numAirKeys()-1
+  size_t airKey(const State & s) const
+  {
+    return (static_cast<size_t>(s.my) * costmap_->getSizeInCellsX() + s.mx) *
+           air_levels_.size() + s.level;
+  }
+  size_t numAirKeys() const
+  {
+    return static_cast<size_t>(costmap_->getSizeInCellsX()) *
+           costmap_->getSizeInCellsY() * air_levels_.size();
+  }
 
 private:
   /// 생성자에서 costmap 을 훑어 비행 고도 후보를 만든다.
+  void buildAirBody();
   void buildAirLevels();
+
+  /// 여유 지도에서 '장애물' 인 칸 — 이 modal 의 로버가 설 수 없는 지형.
+  bool groundObstacle(unsigned int mx, unsigned int my) const;
+  /// 최소 여유 제약을 만족하는가 (꺼져 있거나 출발점 완화 범위면 true)
+  bool clearanceOk(unsigned int mx, unsigned int my) const;
+  bool clearanceEnabled() const
+  {
+    return params_.min_ground_clearance > 0.0 || params_.clearance_weight > 0.0;
+  }
 
   nav2_costmap_2d::Costmap2D * costmap_;
   std::shared_ptr<TerrainSource> terrain_;
@@ -268,10 +474,19 @@ private:
 
   double z_max_ = 1.75;      ///< 천장 제약에서 나온 최대 비행 고도
   double h_limit_ = 0.95;    ///< 통과 가능한 장애물 높이 상한
-  double unit_cost_ground_;  ///< 지상 주행 1m당 비용 (휴리스틱용)
+  double unit_cost_min_;     ///< 1m 이동의 최소 비용 — 지상·비행 중 싼 쪽 (휴리스틱용)
+  unsigned int n_fbins_ = 1;  ///< 비행 거리 구간 수 (제한 없으면 1)
 
   /// 비행 고도 후보 (오름차순). 생성자에서 costmap 을 훑어 만든다.
   std::vector<double> air_levels_;
+
+  /// 칸마다 가장 가까운 장애물까지 거리 (m). 비어 있으면 여유 기능이 꺼진 것.
+  std::vector<float> clearance_;
+  /// 칸마다 몸체 반경 안의 최대 높이 (m). 비어 있으면 몸체 검사가 꺼진 것.
+  std::vector<float> air_height_;
+  unsigned int relax_mx_ = 0;
+  unsigned int relax_my_ = 0;
+  unsigned int relax_r_ = 0;
 };
 
 }  // namespace drobot_hybrid_planner

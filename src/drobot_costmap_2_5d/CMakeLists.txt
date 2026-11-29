@@ -36,6 +36,7 @@ set(dependencies
 
 add_library(elevation_costmap_layer SHARED
   src/elevation_layer.cpp
+  src/elevation_height_layer.cpp
 )
 
 target_include_directories(elevation_costmap_layer PUBLIC
@@ -50,6 +51,12 @@ pluginlib_export_plugin_description_file(nav2_costmap_2d costmap_plugins.xml)
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
   ament_lint_auto_find_test_dependencies()
+
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_rover_pose test/test_rover_pose.cpp)
+  target_link_libraries(test_rover_pose elevation_costmap_layer)
+  ament_add_gtest(test_fov_truncation test/test_fov_truncation.cpp)
+  target_link_libraries(test_fov_truncation elevation_costmap_layer)
 endif()
 
 install(TARGETS elevation_costmap_layer

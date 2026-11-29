@@ -1,0 +1,96 @@
+# 에너지 파라미터 — "estimated_v1" 세트 (v1 기체, 문헌·물리식 기반 추정, 2026-11-29)
+#
+# ★ 측정값이 아니다 ★
+#     실기체가 고장 나 INA226 실측을 못 했다. 그래서 문헌의 실측 사례와 물리식으로
+#     모드별 전력을 추정했다. 논문의 주 기체가 v1 이라 이 세트가 주 세트다.
+#     default·derived 세트의 값은 근거 없는 자리값이다 (비교용으로만 남긴다).
+#     유도 과정·출처·민감도: documents/reports/에너지 추정값과 가중치 튜닝 결과.md
+#                            documents/reports/하이브리드 로봇 에너지 경로계획 문헌 조사.md
+#
+# 기체 사양 (팀 확인, v1): 질량 6.5 kg · 프로펠러 16 인치 x 4 · 바퀴 지름 약 17 인치
+#     전자장비는 v0 와 같다고 봤다 (Jetson Orin Nano 등).
+#     ⚠ 시뮬 모델(URDF)은 v0 형상이다 — v1 URDF 는 아직 없다. 이 세트는 에너지 값만 v1 이다.
+#
+# 전력 (배터리 단자 기준, 전자장비 포함)
+#     전자장비 상시   25 W   가정 — v0 세트와 같다. 범위 18~40 W
+#     주행 구동        8 W   v0 의 4 W 를 질량에 비례해 올렸다 (소형 로봇 실측 사례 1~6 W)
+#     비행 추진     1000 W   운동량 이론: 추력 63.8 N, 원판 0.5189 m^2 -> 이상 452 W,
+#                            전기 환산 780~1004 W. v0 와 같은 전체 효율 0.45 를 썼다.
+#                            (프로펠러가 커서 kg 당 전력은 v0 217 W/kg 보다 낮은 154 W/kg)
+#     주행 전체  33 W  ·  비행 전체 1025 W
+#
+# 계수 = 전력 x 시간 (속도가 바뀌면 다시 계산할 것)
+#     주행  33 W / 0.3 m/s          = 0.03056 Wh/m
+#     비행  1025 W / 0.5 m/s        = 0.5694 Wh/m      (주행의 18.6 배)
+#     이륙  1025 W x 5 s            = 1.424 Wh
+#     착륙  1025 W x 4 s            = 1.139 Wh
+#     이착륙 1회 = 주행 83.9 m 와 같은 에너지
+#     고도 항  m·g / 효율 0.5        = 0.0354 Wh/m      (위치에너지뿐 — 상승 시간은 이륙 5 s 에 들어 있다)
+#
+# 가중치 — 튜닝한 값 (benchmark/four_planner_lab/tune_weights.py 33 1025 0.2)
+#     우회 길이 5~100 m 맵 20개에서 wT/wE 를 바꿔 가며 총 에너지–총 시간 곡선을 그리고
+#     무릎점을 골랐다 (wT/wE 0.94~1.13, 가운데 1.03). 이상점에 가장 가까운 점도 같은 구간이다.
+#     이 값이면 추가 우회가 약 52 m 를 넘을 때부터 날아 넘는다. wS 는 0.2 로 뒀다 —
+#     0 이든 0.4 든 그 길이가 1 m 안에서만 움직인다.
+#
+# 구조는 default 와 같다 — 값만 다르다. 사용법:
+#     EnergyModel.from_yaml("src/drobot_hybrid_planner/config/energy_params_estimated_v1.yaml")
+#     ros2 launch drobot_bringup navigation.launch.py ... energy:=estimated_v1
+#
+# 런타임(Gazebo)은 nav2_params_hybrid_estimated_v1.yaml 의 energy_model 블록을 읽는다.
+# 두 파일이 다르면 drobot_bringup/test/test_param_consistency.py 가 실패한다.
+
+energy_model:
+  ros__parameters:
+    # ===== 비용 함수 가중치 =====
+    #     C = wE·(E_motion + E_switch)/E_ref + wS·n_switch + wT·T/T_ref
+    cost_weights:
+      w_energy: 0.39
+      w_switch: 0.20
+      w_time:   0.41
+
+      # 민감도 확인용 프리셋
+      #   에너지 우선: 0.70 / 0.20 / 0.10
+      #   튜닝 값:     0.39 / 0.20 / 0.41   <- 현재
+      #   시간 우선:   0.30 / 0.10 / 0.60
+
+    # ===== 모드별 에너지 소모율 (Wh/m) =====
+    ground_mode:
+      energy_per_meter: 0.03056      # 33 W / 0.3 m/s
+      speed: 0.3                     # m/s
+
+    air_mode:
+      energy_per_meter: 0.5694       # 1025 W / 0.5 m/s
+      hover_power: 1025.0            # W — 비행 전체 전력 (추진 1000 + 전자장비 25)
+      speed: 0.5                     # m/s
+
+    # ===== 장애물 등반 (밟고 넘기) =====
+    # 이 세트의 추정 대상이 아니다 (hybrid modal 은 등반을 쓰지 않는다).
+    # default 와 같은 비 — 높이 1 m 가 평지 주행 4 m 분 — 만 유지했다. 등반 비교를 하려면 다시 정할 것.
+    climb_mode:
+      max_height: 0.7                # m
+      energy_per_height_m: 0.1222    # Wh/m = 4 x 0.03056
+      speed_factor: 0.4
+
+    # ===== 모드 전환 비용 =====
+    mode_switch:
+      takeoff_energy: 1.424          # Wh — 1025 W x 5 s
+      takeoff_time: 5.0              # seconds
+      landing_energy: 1.139          # Wh — 1025 W x 4 s
+      landing_time: 4.0              # seconds
+      energy_per_altitude_meter: 0.0354   # Wh/m — 6.5 kg x 9.81 / 효율 0.5
+
+    # ===== Ground Effect 보정 =====
+    ground_effect:
+      enabled: true
+      activation_height: 0.5         # m
+      power_multiplier: 1.15
+
+    # ===== idle power 보정 =====
+    # 위 계수는 전자장비 전력을 포함한 값이다. 실측을 넣을 때도 같은 경계(배터리 단자,
+    # 전자장비 포함)로 잴 것 — 빼고 재면 주행 계수가 4 배쯤 작아져 결론이 바뀐다.
+    idle_power:
+      enabled: false
+      ground_w: 0.0
+      air_w: 0.0
+      logic_w: 0.0

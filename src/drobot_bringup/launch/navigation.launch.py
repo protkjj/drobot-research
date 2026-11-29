@@ -9,6 +9,8 @@ Gazebo + SLAM + Nav2 한번에 실행
   ros2 launch drobot_bringup navigation.launch.py world:=f1_circuit
 """
 import os
+import re
+import tempfile
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction, SetEnvironmentVariable, ExecuteProcess, TimerAction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
@@ -18,6 +20,52 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from ament_index_python.packages import get_package_share_directory
 from ros_gz_bridge.actions import RosGzBridge
+from nav2_common.launch import RewrittenYaml
+
+
+def with_render_engine(world_file, engine):
+    """월드 SDF 의 Sensors render_engine 을 engine 으로 바꾼 사본 경로를 돌려준다.
+
+    월드 파일(12개)은 그대로 두고, 바꿀 게 있을 때만 임시 사본을 만든다.
+    월드는 상대 경로 참조가 없어 사본 위치가 달라도 깨지지 않는다.
+    """
+    with open(world_file) as f:
+        sdf = f.read()
+    new = re.sub(r'<render_engine>[^<]*</render_engine>',
+                 f'<render_engine>{engine}</render_engine>', sdf)
+    if new == sdf:
+        return world_file
+    name = os.path.splitext(os.path.basename(world_file))[0]
+    fd, path = tempfile.mkstemp(prefix=f'drobot_{name}_{engine}_', suffix='.sdf')
+    with os.fdopen(fd, 'w') as f:
+        f.write(new)
+    return path
+
+
+def _spawn_for(bringup_pkg, world, context):
+    """(spawn_x, spawn_y, spawn_yaw 문자열, goal_x, goal_y) — spawn_positions.yaml 과 인자에서."""
+    import math
+    import yaml
+    sx, sy, gx, gy = 2.0, 1.0, 2.0, 10.0     # 이 파일에 없는 월드는 예전 고정값
+    path = os.path.join(bringup_pkg, 'config', 'spawn_positions.yaml')
+    try:
+        with open(path) as f:
+            entry = (yaml.safe_load(f) or {}).get('worlds', {}).get(world)
+    except OSError:
+        entry = None
+    if entry is not None:
+        sx, sy = float(entry['x']), float(entry['y'])
+        gx, gy = float(entry.get('goal_x', sx)), float(entry.get('goal_y', sy))
+    else:
+        print(f'[WARN] spawn_positions.yaml 에 {world} 가 없다 — (2.0, 1.0) -> (2.0, 10.0) 을 쓴다')
+    cfg = context.launch_configurations
+    sx = float(cfg.get('spawn_x') or sx)
+    sy = float(cfg.get('spawn_y') or sy)
+    gx = float(cfg.get('goal_x') or gx)
+    gy = float(cfg.get('goal_y') or gy)
+    yaw = math.atan2(gy - sy, gx - sx) if (gx, gy) != (sx, sy) else 0.0
+    print(f'[INFO] 출발 ({sx:.2f}, {sy:.2f}) 방향 {math.degrees(yaw):.0f}° -> 목표 ({gx:.2f}, {gy:.2f})')
+    return f'{sx}', f'{sy}', f'{yaw:.4f}', gx, gy
 
 
 def launch_setup(context):
@@ -27,20 +75,40 @@ def launch_setup(context):
 
     use_sim_time = LaunchConfiguration('use_sim_time')
     world = context.launch_configurations.get('world', 'empty')
-    # 테스트 맵 start 좌표와 일치 (test_maps.py: start=(2.0, 1.0))
-    # yaw=π/2: 로봇 정면이 +y_world (목표 방향). LiDAR 마운트 정상화 후 재시도.
-    # (이전엔 lidar rpy 180°가 SLAM 통해 yaw 강제 보정시켰을 가능성)
-    spawn_x, spawn_y, spawn_yaw = '2.0', '1.0', '1.5708'
-    goal_x, goal_y = 2.0, 10.0
+    # 출발·목표 — config/spawn_positions.yaml 의 월드 항목 (2026-11-29). 예전에는 어떤 월드든
+    # (2.0, 1.0) -> (2.0, 10.0) 고정이라 벤치마크 맵에서는 엉뚱한 자리였다 (REQUIREMENTS_TRACE S-9).
+    # 로봇은 목표 쪽을 보고 선다. spawn_x·spawn_y·goal_x·goal_y 인자를 주면 그 값이 이긴다.
+    spawn_x, spawn_y, spawn_yaw, goal_x, goal_y = _spawn_for(bringup_pkg, world, context)
 
     # URDF (from drobot_description)
-    # 원본 drobot.urdf.xacro 는 STL 메시를 참조하는데, 그 파일들이
-    # Git LFS 포인터만 남고 실제 데이터가 없어 Gazebo 가 로봇을 못 만든다.
-    # robot_model:=primitives 로 단순 도형 버전을 쓴다 (기본값).
-    # STL 을 되찾으면 robot_model:=mesh 로 원본을 쓰면 된다.
+    # 기본은 mesh — 원본 STL 13개가 실파일로 복구됐다 (2026-10-01 확인).
+    #
+    # 한때 STL 이 Git LFS 포인터만 남아 Gazebo 가 로봇을 못 만들어
+    # primitives(단순 도형)를 기본으로 뒀는데, 그 대체본은 치수와 원점이
+    # 잘못돼 있었다 — 본체가 바퀴보다 작고(0.128 m vs 바퀴 지름 0.212 m)
+    # 팔 충돌체가 링크 원점에서 20 cm 아래에 있었다. 보기만 이상한 게
+    # 아니라 물리도 틀렸다. primitives 는 폐기 대상이다.
     gz_gui = context.launch_configurations.get('gz_gui', 'true').lower() == 'true'
+    headless_rendering = context.launch_configurations.get(
+        'headless_rendering', 'true').lower() == 'true'
+    hr_flag = '--headless-rendering ' if (headless_rendering and not gz_gui) else ''
+    # Gazebo 자체 로그를 sim.log 로 끌어온다. 시뮬이 멈출 때 어느 시스템에서
+    # 막혔는지는 이것 없이는 안 보인다 (기본 출력은 Msg 수준뿐).
+    gz_verbose = context.launch_configurations.get('gz_verbose', 'false').lower() == 'true'
+    v_flag = '-v 4 ' if gz_verbose else ''
+    # Gazebo 가 렌더 컨텍스트를 세울 동안 다른 노드를 띄우지 않는다.
+    #
+    # 왜: 로봇이 스폰되면 Sensors 시스템이 ogre 렌더 컨텍스트를 만든다.
+    # 런치는 노드 13개를 동시에 올리는데, 그 부하 중에 초기화가 끝나지
+    # 못하고 멈추는 일이 잦았다 (/clock 부터 모든 토픽이 0).
+    # 같은 조건을 수동으로(프로세스 1~2개) 돌리면 매번 성공한다.
+    # 2026-10-01 진단.
+    try:
+        startup_delay = float(context.launch_configurations.get('startup_delay', '8.0'))
+    except ValueError:
+        startup_delay = 8.0
     use_rviz = context.launch_configurations.get('use_rviz', 'true').lower() == 'true'
-    robot_model = context.launch_configurations.get('robot_model', 'primitives')
+    robot_model = context.launch_configurations.get('robot_model', 'mesh')
     urdf_name = ('drobot.urdf.xacro' if robot_model == 'mesh'
                  else 'drobot_primitives.urdf.xacro')
     urdf_file = os.path.join(desc_pkg, 'urdf', urdf_name)
@@ -101,6 +169,25 @@ def launch_setup(context):
         ]
         world_file = next((p for p in fallback_candidates if os.path.exists(p)), fallback_candidates[0])
 
+    # 센서 렌더 엔진. 월드 파일에는 ogre(v1) 가 박혀 있다 (RTX 5070 Ti 에서
+    # ogre2 가 멈춘다고 보고 바꾼 것). 그런데 ogre v1 에서는 gpu_lidar 가 모든 빔에
+    # range_min(0.5 m) 을 낸다 — LiDAR 를 1 m 올려도 같고, ogre2 로 바꾸면
+    # 0.9~4.4 m 실제 거리가 나온다 (2026-10-02 실측, RTX 4070 SUPER).
+    # LiDAR 가 죽으면 SLAM·obstacle_layer·elevation_layer 가 로봇 둘레 0.5 m
+    # 에 가짜 벽을 그린다. 그래서 기본을 ogre2 로 둔다.
+    #
+    # RTX 5070 Ti(gz-sim 8.11) 에서도 ogre2 는 3/3 정상이었다 (2026-10-02,
+    # 라이다 0.91~6.99 m). 예전에 'ogre2 가 멈춘다' 고 본 것은 같이 겪은
+    # 'docker exec -u' 문제(sync.sh 에서 고침)와 섞인 판단이었다.
+    # ogre 는 ogre2 가 정말 안 되는 머신을 위한 대비책으로만 남긴다.
+    render_engine = context.launch_configurations.get('render_engine', 'ogre2')
+    if os.path.exists(world_file):
+        world_file = with_render_engine(world_file, render_engine)
+    print(f"[INFO] render_engine={render_engine} -> {world_file}")
+    if render_engine == 'ogre':
+        print("[WARNING] render_engine=ogre: gpu_lidar 가 모든 빔에 range_min 을 낸다. "
+              "/scan 은 발행되지만 값이 쓸모없다 — SLAM·장애물 감지가 동작하지 않는다.")
+
     # Config files (all from bringup)
     # planner 인자로 baseline과 제안 방법을 바꿔가며 실험할 수 있다.
     #   smac2d   : Nav2 SMAC 2D (지상 전용) — logging_config.yaml 의 Baseline 1
@@ -112,17 +199,69 @@ def launch_setup(context):
     # 이착륙 에너지는 INA226 실측 전이라 확정값이 없는데, 이 값이 비행 선택
     # 여부를 통째로 좌우한다. default 로는 벤치마크 5개 맵 전부에서 모드 전환이
     # 0회였다. 실측 전까지 한쪽을 고르지 않고 둘 다 돌려 비교한다.
+    #   estimated_v1 : 문헌·물리식으로 추정한 값 + 튜닝한 가중치 (2026-11-29). 논문의 주 기체
+    #                  v1(6.5 kg, 16 인치) — 주행 33 W, 비행 1025 W. 이착륙 1회가 평지 84 m
+    #                  상당이라, 길이 막혔거나 우회가 약 52 m 를 넘을 때만 난다.
+    #   estimated_v0 : 같은 방식으로 추정한 v0(3.2 kg, 8 인치) 값 — 주행 29 W, 비행 725 W.
+    #   default·derived 의 값은 근거 없는 자리값이다.
     planner = context.launch_configurations.get('planner', 'smac2d')
     energy = context.launch_configurations.get('energy', 'default')
     if planner == 'proposed':
-        fname = ('nav2_params_hybrid_derived.yaml' if energy == 'derived'
-                 else 'nav2_params_hybrid.yaml')
+        energy_files = {
+            'default': 'nav2_params_hybrid.yaml',
+            'derived': 'nav2_params_hybrid_derived.yaml',
+            'estimated_v0': 'nav2_params_hybrid_estimated_v0.yaml',
+            'estimated_v1': 'nav2_params_hybrid_estimated_v1.yaml',
+        }
+        if energy not in energy_files:
+            # 모르는 이름을 default 로 조용히 돌리면 다른 세트로 실험한 줄 알게 된다.
+            raise RuntimeError(
+                f"energy:={energy} 는 없는 세트다. 쓸 수 있는 값: {', '.join(energy_files)}")
+        fname = energy_files[energy]
         nav2_params = os.path.join(bringup_pkg, 'config', 'navigation', fname)
     else:
         nav2_params = os.path.join(
             bringup_pkg, 'config', 'navigation', 'nav2_params.yaml')
     print(f"[INFO] planner={planner} energy={energy} "
           f"-> {os.path.basename(nav2_params)}")
+
+    # ========== 정답 높이맵 (prior_map) ==========
+    # 센서는 표면만 본다. global_costmap 은 track_unknown_space: false 라
+    # 미관측을 자유공간으로 보므로, 플래너는 늘 '안 본 곳을 지나는 지상 경로'를
+    # 찾아낸다. 그래서 장애물 내부를 관통하는 경로가 나오고, 비행이 선택될
+    # 이유도 생기지 않는다.
+    #   실측 (2026-10-05): 높이 관측률 4.8%. 지상 통과가 물리적으로 불가능한
+    #   nogap 월드에서도 박스 영역의 100% 가 미관측이라 switch_points 가
+    #   항상 빈 배열이었다.
+    #
+    # 이 연구는 '맵이 주어진 조건에서의 에너지 인식 경로 계획'이지 탐색이
+    # 주제가 아니므로, 벤치마크 맵의 정답 높이맵을 ElevationLayer 에 심는다.
+    # 맵이 없는 월드에서는 빈 문자열이 되어 센서만으로 동작한다.
+    #
+    # 기본은 꺼둔다 (use_prior_map:=true 로 켠다).
+    use_prior_map = context.launch_configurations.get('use_prior_map', 'false')
+    prior_map = ''
+    if use_prior_map.lower() in ('true', '1', 'yes'):
+        prior_map_candidates = [os.path.join(desc_pkg, 'maps', f'{world}.heightmap')]
+        # 설치 전 소스 트리도 본다 (월드 파일을 찾는 방식과 같은 규칙).
+        for _ws in ws_candidates:
+            prior_map_candidates.append(
+                os.path.join(_ws, 'src', 'drobot_description', 'maps',
+                             f'{world}.heightmap'))
+        prior_map = next((p for p in prior_map_candidates if os.path.exists(p)), '')
+        if prior_map:
+            print(f"[INFO] prior_map -> {prior_map}")
+        else:
+            print(f"[INFO] prior_map 파일 없음 ({world}) — 센서만으로 동작")
+
+    # RewrittenYaml 은 '이미 있는 키'만 치환한다. params 파일의 두 elevation_layer
+    # 블록에 prior_map: "" 가 들어 있어야 여기서 채워진다.
+    nav2_params = RewrittenYaml(
+        source_file=nav2_params,
+        root_key='',
+        param_rewrites={'prior_map': prior_map},
+        convert_types=True,
+    )
     bt_xml = os.path.join(bringup_pkg, 'config', 'navigation', 'navigate_with_replanning.xml')
     slam_params = os.path.join(bringup_pkg, 'config', 'common', 'slam_params.yaml')
     ekf_params = os.path.join(bringup_pkg, 'config', 'common', 'ekf.yaml')
@@ -172,7 +311,14 @@ def launch_setup(context):
         # '-s' 는 서버만 띄운다 (GUI 없음).
         #   GUI + RViz 가 X 서버와 GPU 를 점유하면 원격 데스크톱 입력이
         #   먹통이 되고 SSH 까지 끊긴 적이 있어, 기본을 headless 로 둔다.
-        'gz_args': (f'-r {world_file}' if gz_gui else f'-r -s {world_file}'),
+        #
+        # '--headless-rendering' 은 ogre2 를 EGL 로 열게 한다.
+        #   주의: 이 플래그만으로는 Gazebo 멈춤이 해결되지 않았다.
+        #   실제 원인은 렌더 엔진 선택이었고, 월드의 Sensors 플러그인에서
+        #   ogre2 -> ogre(v1) 로 바꿔야 돈다 (월드 파일 주석 참고).
+        #   이 플래그는 그것과 별개로 headless 에서 두는 편이 맞아 유지한다.
+        'gz_args': (f'-r {v_flag}{world_file}' if gz_gui
+                    else f'-r -s {hr_flag}{v_flag}{world_file}'),
         'on_exit_shutdown': 'true'
     }.items()
     )
@@ -234,6 +380,23 @@ def launch_setup(context):
     )
 
     # ========== SLAM ==========
+    # slam:=false — map->odom 을 항등으로 고정한다 (시뮬 전용). 2026-11-26
+    #   시뮬의 /odom 은 OdometryPublisher 가 낸 Gazebo 실제 위치라 map = world 다.
+    #   SLAM 은 고칠 것이 없고, 비행(set_pose 순간이동) 뒤 다시 맞추다가 틀어질 위험만
+    #   있다 — narrow 에서 비슷한 두 방을 헷갈려 map->odom 이 (-5.8, 8.8, -81°) 가 됐다.
+    #   이 모드는 '완벽한 위치 추정' 가정이다. 실물에는 쓸 수 없다.
+    #   mode_manager 는 -p pause_slam_during_flight:=false 로 띄운다.
+    use_slam = context.launch_configurations.get('slam', 'true').lower() == 'true'
+    print('[INFO] slam=' + ('true' if use_slam else 'false — map->odom 항등 고정 (시뮬 전용)'))
+
+    map_odom_identity = Node(
+        package='tf2_ros',
+        executable='static_transform_publisher',
+        name='map_odom_identity',
+        output='screen',
+        arguments=['--frame-id', 'map', '--child-frame-id', 'odom'],
+        parameters=[{'use_sim_time': True}],
+    )
 
     slam_node = Node(
         package='slam_toolbox',
@@ -321,7 +484,7 @@ def launch_setup(context):
 
     # After 5s: unpause Gazebo (Gazebo는 -r로 이미 실행 중이라 사실상 no-op이지만 안전망)
     unpause = TimerAction(
-        period=5.0,
+        period=startup_delay + 5.0,
         actions=[
             ExecuteProcess(
                 cmd=['gz', 'service', '-s', f'/world/{gz_world_name}/control',
@@ -337,10 +500,9 @@ def launch_setup(context):
     # 물리/EKF 안정화 후 SLAM + Nav2를 일괄 기동.
     # 초기 사선 인식 / drift로 인한 길찾기 실패 방지 (5초간 EKF가 정지 odom + IMU bias 수렴).
     delayed_navigation = TimerAction(
-        period=5.0,
+        period=startup_delay + 5.0,
         actions=[
-            slam_node,
-            slam_lifecycle,
+            *([slam_node, slam_lifecycle] if use_slam else [map_odom_identity]),
             controller_server,
             planner_server,
             behavior_server,
@@ -356,14 +518,16 @@ def launch_setup(context):
         # Simulation
         robot_state_publisher,
         gazebo,
-        spawn_robot,
-        ros_gz_bridge,
+        # Gazebo 가 자리잡은 뒤에 로봇과 브리지를 올린다 (위 주석 참고)
+        # Gazebo 가 렌더 컨텍스트를 세울 동안은 아무것도 더 올리지 않는다.
+        # EKF 도 여기 넣는다 — 브리지의 /odom 이 있어야 의미가 있고,
+        # 그 전에 띄우면 Gazebo 초기화 때 CPU 만 뺏는다.
+        TimerAction(period=startup_delay,
+                    actions=[spawn_robot, ros_gz_bridge, ekf_node,
+                             start_goal_markers]),
         unpause,
         rviz2,
-        start_goal_markers,
-        # Localization (즉시 — odom/IMU 융합은 일찍 시작해야 SLAM 시작 시점에 안정)
-        ekf_node,
-        # SLAM + Navigation (5초 지연)
+        # SLAM + Navigation (Gazebo 안정화 + 5초)
         delayed_navigation,
     ]
 
@@ -392,10 +556,11 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'robot_model',
-            default_value='primitives',
+            default_value='mesh',
             choices=['primitives', 'mesh'],
             description=(
-                'primitives(단순 도형, STL 불필요) 또는 mesh(원본 STL 필요)'
+                '로봇 모델: mesh(원본 STL, 기본) | primitives(폐기 대상 — 치수·원점이 '
+                '틀려 물리까지 어긋난다. urdf 파일 상단 주석 참고)'
             )
         ),
         DeclareLaunchArgument(
@@ -410,8 +575,70 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'energy',
             default_value='default',
-            description="에너지 파라미터 세트: default | derived "
+            description="에너지 파라미터 세트: default | derived | estimated_v0 | estimated_v1 "
                         "(proposed 플래너에서만 의미 있음)",
+        ),
+        DeclareLaunchArgument(
+            'startup_delay',
+            default_value='8.0',
+            description=(
+                'Gazebo 가 뜨고 나서 로봇 스폰·브리지·Nav2 를 올리기까지 기다리는 초. '
+                '동시에 올리면 Sensors 의 렌더 컨텍스트 초기화가 부하에 밀려 '
+                '시뮬 루프가 멈추는 일이 있었다. 0 으로 두면 예전 동작.'
+            ),
+        ),
+        DeclareLaunchArgument(
+            'gz_verbose',
+            default_value='false',
+            description=(
+                'Gazebo 를 -v 4 로 띄워 디버그 로그를 sim.log 에 남긴다. '
+                '시뮬이 멈출 때 원인을 보려면 필요하다. 평소엔 로그가 길어져 꺼둔다.'
+            ),
+        ),
+        DeclareLaunchArgument('spawn_x', default_value='', description='출발 x (비우면 spawn_positions.yaml)'),
+        DeclareLaunchArgument('spawn_y', default_value='', description='출발 y (비우면 spawn_positions.yaml)'),
+        DeclareLaunchArgument('goal_x', default_value='', description='목표 표시 x (비우면 spawn_positions.yaml)'),
+        DeclareLaunchArgument('goal_y', default_value='', description='목표 표시 y (비우면 spawn_positions.yaml)'),
+        DeclareLaunchArgument(
+            'slam',
+            default_value='true',
+            choices=['true', 'false'],
+            description=(
+                'false: slam_toolbox 를 띄우지 않고 map->odom 을 항등으로 고정한다. '
+                '시뮬 전용 — /odom 이 Gazebo 실제 위치라 map = world 이기 때문이다. '
+                '비행(순간이동) 뒤 SLAM 이 틀어지는 것을 피한다. '
+                'mode_manager 는 pause_slam_during_flight:=false 로 띄울 것.'
+            ),
+        ),
+        DeclareLaunchArgument(
+            'use_prior_map',
+            default_value='false',
+            description=(
+                '벤치마크 맵의 정답 높이맵을 ElevationLayer 에 미리 심는다. '
+                '미관측 영역이 자유공간으로 취급되어 플래너가 장애물 내부를 '
+                '관통하는 문제를 막는다. 해당 .heightmap 이 없으면 무시된다.'
+            ),
+        ),
+        DeclareLaunchArgument(
+            'headless_rendering',
+            default_value='true',
+            description=(
+                'headless(gz_gui:=false)일 때 Gazebo 에 headless 렌더링 플래그를 준다. '
+                '렌더 엔진을 EGL 로 열게 한다. 참고: Gazebo 멈춤의 실제 원인은 '
+                '이 플래그가 아니라 ogre2 였고, 월드에서 ogre(v1) 로 바꿔 해결했다. '
+                'false 로 두면 예전 동작.'
+            ),
+        ),
+        DeclareLaunchArgument(
+            'render_engine',
+            default_value='ogre2',
+            choices=['ogre2', 'ogre'],
+            description=(
+                'Gazebo 센서 렌더 엔진 (월드 파일 값을 덮어쓴다). ogre2 가 기본 — '
+                'ogre(v1) 에서는 gpu_lidar 가 모든 빔에 range_min 을 내 LiDAR 가 '
+                '사실상 죽었다 (RTX 4070 SUPER). RTX 5070 Ti 에서도 ogre2 정상 (3/3). '
+                'ogre 는 ogre2 가 안 되는 머신의 대비책.'
+            ),
         ),
         OpaqueFunction(function=launch_setup),
     ])

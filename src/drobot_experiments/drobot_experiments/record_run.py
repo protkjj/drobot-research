@@ -11,7 +11,11 @@
 받는 것
     /plan                 플래너가 낸 계획 경로 (nav_msgs/Path)
     /mode_switch_points   이·착륙 지점 (drobot_msgs/ModeSwitchPlan)  ← 우리 기여
+    /mode_state           mode_manager 가 실제로 수행한 상태 (std_msgs/String)
     /odom                 실제 주행 궤적 (nav_msgs/Odometry)
+    /cmd_vel              컨트롤러가 낸 속도 명령 (geometry_msgs/Twist)
+
+끝나면 trial_summary.csv 에 한 줄을 덧붙인다 (빌드 매니페스트의 C 완료 기준).
 
 이 파일은 colcon 설치 없이 python3 로 바로 실행된다 — 빌드가 필요 없다.
 
@@ -25,16 +29,26 @@ import json
 import math
 import sys
 import time
+# nav_msgs/Path 와 이름이 겹친다. 파일 경로는 FsPath 로 쓴다.
+from pathlib import Path as FsPath
 
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, Twist
+from std_msgs.msg import String
 from nav_msgs.msg import Odometry, Path
 from action_msgs.msg import GoalStatus
 from nav2_msgs.action import NavigateToPose
+
+# 같은 패키지. 설치 전 python3 로 직접 돌릴 때를 위해 경로를 보탠다.
+try:
+    from drobot_experiments import trial_summary
+except ImportError:
+    sys.path.insert(0, str(FsPath(__file__).resolve().parents[1]))
+    from drobot_experiments import trial_summary
 
 try:
     from drobot_msgs.msg import ModeSwitchPlan
@@ -57,6 +71,16 @@ GOALS = {
     "base_map_h1":     (2.0, 10.0),
     "base_map_h1.8":   (2.0, 10.0),
     "base_map_h2.5":   (2.0, 10.0),
+    "base_map_h0.5_nogap":   (2.0, 10.0),
+    "base_map_h0.5_narrow":  (2.0, 10.0),
+    "base_map_h0.5_narrow1": (2.0, 10.0),
+    # 상황별 맵 (benchmark/four_planner_lab/scenario_defs.py 와 같은 값)
+    "scn_open":         (19.0, 3.0),
+    "scn_short_detour": (19.0, 3.0),
+    "scn_blocked":      (19.0, 3.0),
+    "scn_mixed":        (19.0, 3.0),
+    "scn_loop":         (16.0, 1.5),
+    "scn_tall":         (19.0, 3.0),
 }
 
 LATCHED = QoSProfile(depth=1,
@@ -74,13 +98,23 @@ class Recorder(Node):
         self.plan = []            # 플래너가 낸 마지막 계획
         self.plan_history = 0     # 재계획 횟수 — 몇 번 다시 짰는지
         self.odom = []            # 실제 주행 궤적 [(t, x, y, yaw)]
-        self.switches = []        # 이·착륙 지점
+        self.switches = []        # 마지막으로 받은 '비어 있지 않은' 전환 계획
+        self.n_plans = 0          # 받은 전환 계획 수
+        self.n_plans_switch = 0   # 그중 전환점이 있던 것
+        self.mode_timeline = []   # [(t, 상태)] — 실제로 수행된 전이
+        self.mode_now = None
+        self.cmd = []             # 컨트롤러 명령 [(t, vx, wz)]
+        self.t_goal = None        # 목표를 보낸 시각
+        self.planner_time = None  # 목표 -> 첫 계획까지 걸린 시간
         self.plan_msg = None
         self.t0 = time.time()
         self.result = None
 
         self.create_subscription(Path, "/plan", self._on_plan, 10)
         self.create_subscription(Odometry, "/odom", self._on_odom, 20)
+        self.create_subscription(Twist, "/cmd_vel", self._on_cmd, 20)
+        # mode_manager 가 실제로 뭘 했는지. 계획과 실행은 다를 수 있다.
+        self.create_subscription(String, "/mode_state", self._on_mode, 10)
         if ModeSwitchPlan is not None:
             self.create_subscription(ModeSwitchPlan, "/mode_switch_points",
                                      self._on_switch, LATCHED)
@@ -93,6 +127,9 @@ class Recorder(Node):
                      for p in msg.poses]
         self.plan_msg = msg          # --hold 로 재발행할 원본
         self.plan_history += 1
+        # 첫 계획까지의 시간만 센다. 이후는 재계획이라 성격이 다르다.
+        if self.t_goal is not None and self.planner_time is None:
+            self.planner_time = time.time() - self.t_goal
 
     def _on_odom(self, msg: Odometry):
         p = msg.pose.pose.position
@@ -102,7 +139,36 @@ class Recorder(Node):
         self.odom.append((round(time.time() - self.t0, 3),
                           round(p.x, 4), round(p.y, 4), round(yaw, 4)))
 
+    def _on_cmd(self, msg: Twist):
+        """컨트롤러가 실제로 뭘 시켰는지 남긴다.
+
+        왜 필요한가: 로봇이 안 가는 이유가 "명령을 안 줘서"인지
+        "명령은 줬는데 안 움직여서"인지, odom 만으로는 안 갈린다.
+        base_map 주행에서 로봇이 반지름 0.12 m 원을 1.9 바퀴 돈 적이 있는데,
+        그게 제자리 회전 명령인지 곡선 주행 명령인지 구분하려면 이게 있어야 한다.
+        """
+        self.cmd.append((round(time.time() - self.t0, 3),
+                         round(msg.linear.x, 4), round(msg.angular.z, 4)))
+
+    def _on_mode(self, msg: String):
+        """mode_manager 의 상태 전이를 기록한다.
+
+        왜 필요한가: 계획(/mode_switch_points)과 실행은 다르다. 계획에
+        전환점이 있어도 실행이 안 될 수 있고, 반대로 실행이 끝난 뒤
+        계획이 비어 올 수도 있다. 실제로 몇 번 전환했는지는 이쪽이 진실이다.
+        """
+        if msg.data != self.mode_now:
+            self.mode_timeline.append((round(time.time() - self.t0, 3), msg.data))
+            self.mode_now = msg.data
+
     def _on_switch(self, msg):
+        self.n_plans += 1
+        if not msg.switch_points:
+            # 빈 계획으로 덮지 않는다. Nav2 가 재계획하면서 마지막에 전환점
+            # 없는 계획을 내면, 그걸 저장해 "비행을 안 썼다" 로 기록된다.
+            # 실제로 비행을 하고도 0 회로 적힌 적이 있다.
+            return
+        self.n_plans_switch += 1
         self.switches = [{
             "x": s.position.x, "y": s.position.y,
             "altitude": s.flight_altitude,
@@ -127,6 +193,7 @@ class Recorder(Node):
         g.pose.pose.orientation.w = 1.0
 
         self.get_logger().info(f"목표 전송 {self.goal_xy}")
+        self.t_goal = time.time()
         fut = self.ac.send_goal_async(g)
         rclpy.spin_until_future_complete(self, fut, timeout_sec=15.0)
         handle = fut.result()
@@ -167,15 +234,36 @@ class Recorder(Node):
             "n_replans": self.plan_history,
             "plan": self.plan,
             "odom": self.odom,
+            "cmd_vel": self.cmd,
             "mode_switches": self.switches,
+            "n_plans": self.n_plans,
+            "n_plans_with_switches": self.n_plans_switch,
+            "mode_timeline": self.mode_timeline,
             "duration_s": round(time.time() - self.t0, 2),
+            "planner_time_s": (round(self.planner_time, 3)
+                               if self.planner_time is not None else None),
         }
         with open(path, "w") as f:
             json.dump(data, f)
         print(f"\n저장 {path}")
         print(f"  계획 경로 {len(self.plan)}점 · 재계획 {self.plan_history}회")
         print(f"  주행 궤적 {len(self.odom)}점 · {data['duration_s']}초")
-        print(f"  모드 전환 {len(self.switches)}회  <- 0 이면 비행을 안 썼다는 뜻")
+        if self.cmd:
+            # 전진 없이 회전만 시킨 비율. 높으면 컨트롤러가 제자리에서 맴돈 것이다.
+            spin = sum(1 for _, vx, wz in self.cmd if abs(vx) < 0.01 and abs(wz) > 0.05)
+            still = sum(1 for _, vx, wz in self.cmd if abs(vx) < 0.01 and abs(wz) <= 0.05)
+            vmax = max(abs(v) for _, v, _ in self.cmd)
+            print(f"  속도 명령 {len(self.cmd)}개 · 최대 전진 {vmax:.3f} m/s · "
+                  f"회전만 {100*spin/len(self.cmd):.0f}% · 정지 {100*still/len(self.cmd):.0f}%")
+        # 계획과 실행을 따로 적는다 — 둘이 다를 수 있다
+        takeoffs = sum(1 for _, m in self.mode_timeline if m == "TAKING_OFF")
+        print(f"  전환 계획 {len(self.switches)}점 "
+              f"(계획 {self.n_plans}건 중 {self.n_plans_switch}건에 전환점 있음)")
+        if self.mode_timeline:
+            print(f"  실제 수행 이륙 {takeoffs}회 · 상태 전이 "
+                  f"{' -> '.join(m for _, m in self.mode_timeline)}")
+        else:
+            print("  실제 수행 — /mode_state 를 못 받음 (mode_manager 가 떠 있었나?)")
         print(f"  결과 {self.result}")
 
 
@@ -186,10 +274,18 @@ def main():
     ap.add_argument("--timeout", type=float, default=180.0)
     ap.add_argument("--hold", action="store_true",
                     help="기록 후 계획 경로를 latch 토픽으로 계속 발행 (RViz 캡처용)")
+    ap.add_argument("--summary", default="/app/data/trial_summary.csv",
+                    help="한 줄 요약을 덧붙일 CSV ('' 로 두면 안 씀)")
+    ap.add_argument("--planner", default="proposed",
+                    choices=["smac2d", "drone_only", "shortest_hybrid", "proposed"],
+                    help="어느 플래너로 돌렸는지 — 요약 표의 비교 축")
+    ap.add_argument("--goal", type=float, nargs=2, metavar=("X", "Y"), default=None,
+                    help="목표를 직접 준다 (기본: 월드별 GOALS). 특정 상황 재현용")
     a = ap.parse_args()
 
     rclpy.init()
-    node = Recorder(a.world, GOALS[a.world], a.timeout)
+    goal = tuple(a.goal) if a.goal else GOALS[a.world]
+    node = Recorder(a.world, goal, a.timeout)
 
     # Nav2 가 뜨고 초기 위치가 잡힐 때까지 잠깐 받아둔다
     node.get_logger().info("토픽 수신 대기 (5초)")
@@ -199,6 +295,13 @@ def main():
 
     ok = node.send_goal()
     node.dump(a.out)
+
+    if a.summary:
+        # 요약은 실패한 run 도 남긴다. 실패가 몇 번이었는지가
+        # 결과 해석에 필요한 정보이기 때문이다.
+        row = trial_summary.record(json.load(open(a.out)),
+                                   FsPath(a.summary), a.planner)
+        print(f"  요약 추가 -> {a.summary}  (trial {row['trial_id']})")
 
     if a.hold:
         # Nav2 의 /plan 은 latch 가 아니라, 목표가 끝나면 발행이 멈춘다.

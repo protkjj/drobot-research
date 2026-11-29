@@ -41,16 +41,22 @@
 
   <!-- ========== ARM JOINT POSITION CONTROLLERS ========== -->
   <!-- Servo spec: 25kg·cm (2.45 N·m), 0.13s/60° @ 6.8V -->
+  <!-- PID (2026-11-26): p 20 / i 1 / i_max 5 -> p 100 / i 20 / i_max 14 (토크 상한 cmd_max 14 그대로).
+       예전 값은 관절 마찰 5 N·m 를 이기지 못해 로버 복귀가 0.3~0.55 rad 에서 멈췄다.
+       2026-10-05 에 p 80 으로 올렸다가 불안정해 되돌린 기록이 있다 — 그때는 마찰 5 를 그대로
+       두었다. 이번에는 drobot.urdf.xacro 의 관절 마찰(0.1)·감쇠(0.5)와 바퀴 원통 충돌을 함께
+       바꿨고, 격리 Gazebo 에서 변신 5/5 회 0.00 rad, 전진·제자리회전·곡선 주행 중 팔 0.00 rad,
+       roll 0.0° 를 확인했다. 실물 서보(2.45 N·m)보다 센 설정이다 — 시뮬 전용. -->
   <gazebo>
     <plugin filename="gz-sim-joint-position-controller-system"
             name="gz::sim::systems::JointPositionController">
       <joint_name>lf_arm_rev</joint_name>
       <topic>/model/drobot/joint/lf_arm_rev/cmd_pos</topic>
-      <p_gain>20.0</p_gain>
-      <i_gain>1.0</i_gain>
+      <p_gain>100.0</p_gain>
+      <i_gain>20.0</i_gain>
       <d_gain>2.0</d_gain>
-      <i_max>5.0</i_max>
-      <i_min>-5.0</i_min>
+      <i_max>14.0</i_max>
+      <i_min>-14.0</i_min>
       <cmd_max>14.0</cmd_max>
       <cmd_min>-14.0</cmd_min>
     </plugin>
@@ -61,11 +67,11 @@
             name="gz::sim::systems::JointPositionController">
       <joint_name>lr_arm_rev</joint_name>
       <topic>/model/drobot/joint/lr_arm_rev/cmd_pos</topic>
-      <p_gain>20.0</p_gain>
-      <i_gain>1.0</i_gain>
+      <p_gain>100.0</p_gain>
+      <i_gain>20.0</i_gain>
       <d_gain>2.0</d_gain>
-      <i_max>5.0</i_max>
-      <i_min>-5.0</i_min>
+      <i_max>14.0</i_max>
+      <i_min>-14.0</i_min>
       <cmd_max>14.0</cmd_max>
       <cmd_min>-14.0</cmd_min>
     </plugin>
@@ -76,11 +82,11 @@
             name="gz::sim::systems::JointPositionController">
       <joint_name>rf_arm_rev</joint_name>
       <topic>/model/drobot/joint/rf_arm_rev/cmd_pos</topic>
-      <p_gain>20.0</p_gain>
-      <i_gain>1.0</i_gain>
+      <p_gain>100.0</p_gain>
+      <i_gain>20.0</i_gain>
       <d_gain>2.0</d_gain>
-      <i_max>5.0</i_max>
-      <i_min>-5.0</i_min>
+      <i_max>14.0</i_max>
+      <i_min>-14.0</i_min>
       <cmd_max>14.0</cmd_max>
       <cmd_min>-14.0</cmd_min>
     </plugin>
@@ -91,21 +97,21 @@
             name="gz::sim::systems::JointPositionController">
       <joint_name>rr_arm_rev</joint_name>
       <topic>/model/drobot/joint/rr_arm_rev/cmd_pos</topic>
-      <p_gain>20.0</p_gain>
-      <i_gain>1.0</i_gain>
+      <p_gain>100.0</p_gain>
+      <i_gain>20.0</i_gain>
       <d_gain>2.0</d_gain>
-      <i_max>5.0</i_max>
-      <i_min>-5.0</i_min>
+      <i_max>14.0</i_max>
+      <i_min>-14.0</i_min>
       <cmd_max>14.0</cmd_max>
       <cmd_min>-14.0</cmd_min>
     </plugin>
   </gazebo>
 
   <!-- ========== 2D LIDAR ========== -->
-  <gazebo reference="lidar">
+  <gazebo reference="base_scan">
     <sensor name="lidar" type="gpu_lidar">
       <topic>/scan</topic>
-      <gz_frame_id>lidar</gz_frame_id>
+      <gz_frame_id>base_scan</gz_frame_id>
       <update_rate>10</update_rate>
       <always_on>true</always_on>
       <visualize>false</visualize>
@@ -150,8 +156,14 @@
   </gazebo>
 
   <!-- ========== CAMERA ========== -->
-  <gazebo reference="camera">
-    <sensor name="camera" type="rgbd"> <gz_frame_id>camera</gz_frame_id>
+  <gazebo reference="camera_link">
+    <!-- gz_frame_id 는 camera_link 가 맞다 (광학 프레임 아님).
+         Gazebo/ros_gz_bridge 가 내는 PointCloud2 는 이미 ROS 본체 규약이다
+         (x 전방). 실측: 센서 프레임에서 깊이 범위가 x [0.80, 9.89] 에
+         있고 z 는 [-0.39, 2.72] 로 작다. 광학이면 그 반대여야 한다.
+         한때 camera_link_optical 로 바꿨다가 점들이 +y(로봇 전방) 대신
+         +x 로 날아갔다. 2026-10-02 확인하고 되돌림. -->
+    <sensor name="camera" type="rgbd"> <gz_frame_id>camera_link</gz_frame_id>
       <update_rate>15</update_rate>
       <always_on>true</always_on>
       <visualize>true</visualize>

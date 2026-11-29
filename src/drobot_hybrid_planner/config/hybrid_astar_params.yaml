@@ -20,6 +20,8 @@ planner_server:
       # 최대 맵(24x16m, 격자 10cm)에서도 1.00초에 완료했다.
       timeout: 2.0                     # seconds
       max_expansions: 2000000          # 타임아웃 백스톱 (상태수 상한)
+      failure_dump_dir: ""             # 해 없음이면 그 순간 지도·탐색 범위를 여기에 (빈 값 = 끔). 보기: tools/plan_failure_view.py
+      failure_dump_max: 20             # 한 번 띄울 때 최대 덤프 수
 
       # ===== 이동 방식 (modal) =====
       # 장애물을 만났을 때 '어떻게 넘어가느냐'로 나뉜다.
@@ -60,8 +62,30 @@ planner_server:
       # 주의: energy_params.yaml 의 ground_effect.activation_height(0.5)보다 크면
       #       ground effect 보정이 영원히 발동하지 않는다. 현재가 그 상태다.
 
-      # 한 번의 비행 구간 최대 거리
+      # 한 번의 비행 구간 최대 수평 거리 (이륙~착륙). 0 이하면 제한 없음.
+      # 인터페이스 규약 SSOT max_flight_distance — mode_manager 도 같은 값으로 검사한다.
       max_flight_segment: 5.0          # meters
+      # 탐색 상태에서 비행 거리를 묶는 구간 폭. 제약은 정확한 거리로 걸고,
+      # 이 폭은 상태공간 크기(5.0/0.25 = 20배)와 최적성 손실 사이의 절충이다.
+      flight_distance_bin: 0.25        # meters
+
+      # ===== 지형을 어디서 읽나 (COST_HEIGHT_CONTRACT.md) =====
+      # 등급(free/rover/fly_over/impassable)은 이 레이어의 자체 격자에서 읽고,
+      # master costmap 은 충돌(INSCRIBED 253 · LETHAL 254) 판정에만 쓴다.
+      # master 에서 등급을 읽으면 inflation 이 지형으로 읽힌다 — 이 저장소
+      # 설정에서 벽 옆 0.45 m 가 '날아야 하는 땅' 이 됐다.
+      # 이 이름의 레이어가 없으면 master 로 떨어지며 경고한다.
+      terrain_layer: "elevation_layer"
+      # 착륙은 카메라가 본 칸에만. 주행은 미관측을 평지로 보고 들어간다.
+      # 못 본 장애물 윗면이 평지로 보여 그 위에 착륙하던 것을 막는다.
+      land_only_on_observed: true
+
+      # 경로 여유 — 이 modal 의 로버가 설 수 없는 칸까지의 거리로 판정한다 (state_space.hpp).
+      # 밟고넘기에서는 0.7 m 이하 장애물이 '설 수 있는 곳' 이라 여유를 두지 않는다.
+      min_ground_clearance: 0.30       # m — 이보다 가까운 칸은 주행·착륙 불가 (footprint 0.45 m: 내접 0.225 ~ 외접 0.318)
+      clearance_weight: 1.0            # 장애물 바로 옆에서 1 m 당 더하는 비용 (지상 주행 1 m 가 약 0.8)
+      clearance_decay: 2.0             # 1/m — global inflation 의 cost_scaling_factor 와 같은 값
+      clearance_range: 1.0             # m — 이보다 멀면 비용 0 (global inflation_radius 와 같은 값)
 
       # 최대 상승/하강 각도 — 격자 해상도와 무관하게 물리 제약으로 정의한다.
       # 격자 칸수로 제한하면 해상도에 따라 실질 경사가 달라지는 버그가 생긴다.

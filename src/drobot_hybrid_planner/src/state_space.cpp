@@ -9,6 +9,12 @@
 #include <algorithm>
 #include <set>
 #include <cmath>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <queue>
+#include <utility>
+#include <vector>
 
 // NO_INFORMATION 등 cost 상수는 별도 헤더에 있다.
 // costmap_2d.hpp 만으로는 안 딸려온다.
@@ -55,6 +61,62 @@ bool CostmapTerrainSource::roverTraversable(unsigned int mx, unsigned int my) co
 
 
 // ---------------------------------------------------------------------------
+// LayerTerrainSource
+// ---------------------------------------------------------------------------
+double LayerTerrainSource::heightAt(unsigned int mx, unsigned int my) const
+{
+  // LiDAR 등 다른 레이어가 LETHAL 로 막은 곳은 높이를 모르므로 통과 불가.
+  // 비행도 막아야 한다 — 안 그러면 등급 격자가 못 본 장애물 위로 충돌 고도
+  // 계획이 나온다 (COST_HEIGHT_CONTRACT.md 4절).
+  if (master_->getCost(mx, my) == nav2_costmap_2d::LETHAL_OBSTACLE) {
+    return cfg_.h_impassable;
+  }
+  const unsigned char g = grade_->getCost(mx, my);
+  if (g == nav2_costmap_2d::NO_INFORMATION) {return cfg_.h_free;}   // 미관측 — 낙관
+  if (g > cfg_.flyover_max) {return cfg_.h_impassable;}
+  // 실제 높이를 알면 그걸 쓴다. 등급은 '어떻게 지나가나', 높이는 '얼마나 높이 날아야 하나'.
+  if (height_ != nullptr) {
+    const unsigned char v = height_->getCost(mx, my);
+    if (v != nav2_costmap_2d::NO_INFORMATION) {return v * height_unit_;}
+  }
+  if (g <= cfg_.free_max) {return cfg_.h_free;}
+  if (g <= cfg_.rover_max) {return cfg_.h_rover;}
+  if (g <= cfg_.flyover_max) {return cfg_.h_flyover;}
+  return cfg_.h_impassable;
+}
+
+bool LayerTerrainSource::roverTraversable(unsigned int mx, unsigned int my) const
+{
+  // 지형만 본다. 충돌(footprint)은 collides() 가 따로 판정한다.
+  const unsigned char g = grade_->getCost(mx, my);
+  if (g == nav2_costmap_2d::NO_INFORMATION) {return true;}          // 미관측 — 낙관
+  return g <= cfg_.rover_max;
+}
+
+bool LayerTerrainSource::collides(unsigned int mx, unsigned int my) const
+{
+  const unsigned char c = master_->getCost(mx, my);
+  if (c == nav2_costmap_2d::LETHAL_OBSTACLE) {return true;}
+  // 출발점 주변의 253 은 빠져나갈 수 있게 둔다 (relaxInscribedAround)
+  return c == nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE && !relaxed(mx, my);
+}
+
+bool LayerTerrainSource::relaxed(unsigned int mx, unsigned int my) const
+{
+  if (relax_r_ == 0) {return false;}
+  const int64_t dx = static_cast<int64_t>(mx) - static_cast<int64_t>(relax_mx_);
+  const int64_t dy = static_cast<int64_t>(my) - static_cast<int64_t>(relax_my_);
+  const int64_t r = static_cast<int64_t>(relax_r_);
+  return dx * dx + dy * dy <= r * r;
+}
+
+bool LayerTerrainSource::observed(unsigned int mx, unsigned int my) const
+{
+  return grade_->getCost(mx, my) != nav2_costmap_2d::NO_INFORMATION;
+}
+
+
+// ---------------------------------------------------------------------------
 // ProblemSpec
 // ---------------------------------------------------------------------------
 ProblemSpec::ProblemSpec(
@@ -69,11 +131,32 @@ ProblemSpec::ProblemSpec(
   // 3D: 고도가 h + flight_clearance 로 고정이므로 h + clearance <= z_max
   h_limit_ = z_max_ - params_.flight_clearance;
 
+  buildAirBody();
   buildAirLevels();
 
-  // 지상 주행 1m당 비용 (휴리스틱 하한용).
-  // 비행은 지상보다 비싸므로 지상 단가로 잡으면 admissible 하다.
-  unit_cost_ground_ = model_->cost(model_->groundMove(1.0));
+  // 비행 거리 구간 수. fbin 이 uint8_t 라 255 를 넘지 않게 한다.
+  // 구간 폭이 너무 작으면 폭을 넓혀서라도 상한을 지킨다 (제약은 flown 으로 정확히 건다).
+  if (limitsFlight()) {
+    const double bin = std::max(params_.flight_distance_bin, 1e-3);
+    n_fbins_ = static_cast<unsigned int>(
+      std::min(255.0, std::ceil(params_.max_flight_distance / bin)));
+    n_fbins_ = std::max(n_fbins_, 1u);
+    params_.flight_distance_bin = params_.max_flight_distance / n_fbins_;
+  }
+
+  // 1m 이동의 최소 비용 (휴리스틱 하한용).
+  // 예전에는 '비행은 지상보다 비싸다' 고 보고 지상 단가만 썼다. 그런데
+  // derived 세트는 비행 0.78 < 지상 0.80 (1m 당 비용)이라 휴리스틱이 실제
+  // 비용을 넘어 admissible 하지 않았다 — A* 가 최적해를 보장하지 못한다.
+  // 두 단가 중 작은 쪽을 쓴다. 비행 단가는 ground effect 없는 값(가장 싼 경우),
+  // 이착륙 고정비는 0 으로 본다 (하한이므로).
+  const double ground = model_->cost(model_->groundMove(1.0));
+  const double air = model_->cost(model_->airMoveHorizontal(1.0, 1e3));
+  unit_cost_min_ = allowFly() ? std::min(ground, air) : ground;
+
+  // 경로 여유 지도. 플래너는 계획마다 다시 만든다 (createPlan).
+  // 여유 비용은 0 이상이라 위 휴리스틱 하한은 그대로 admissible 하다.
+  updateClearance();
 }
 
 
@@ -90,6 +173,13 @@ double ProblemSpec::terrain(unsigned int mx, unsigned int my) const
 bool ProblemSpec::groundOk(unsigned int mx, unsigned int my) const
 {
   if (!inBounds(mx, my)) {return false;}
+  // footprint 가 장애물과 겹치면 어느 modal 이든 못 선다.
+  // (밟고넘기도 — 장애물 '위'는 갈 수 있어도 벽에 몸이 끼는 자리는 안 된다)
+  if (terrain_->collides(mx, my)) {return false;}
+  // 이 modal 에서 '설 수 없는 지형' 에 너무 붙은 칸 (경로 여유, 꺼져 있으면 통과).
+  // collides() 는 master 의 LETHAL·INSCRIBED 만 보므로, inflation 이 안 붙는
+  // 1.2 m 이하 장애물(상자)에는 몸체 충돌 검사가 없었다 — 이게 그 구멍을 막는다.
+  if (!clearanceOk(mx, my)) {return false;}
   if (!allowClimb()) {
     return terrain_->roverTraversable(mx, my);
   }
@@ -99,16 +189,190 @@ bool ProblemSpec::groundOk(unsigned int mx, unsigned int my) const
   return h <= roverHLimit() + 1e-9;
 }
 
+bool ProblemSpec::nearestGroundCell(
+  unsigned int mx, unsigned int my, unsigned int radius_cells,
+  unsigned int & ox, unsigned int & oy) const
+{
+  const int64_t r = static_cast<int64_t>(radius_cells);
+  int64_t best = -1;
+  for (int64_t dy = -r; dy <= r; ++dy) {
+    for (int64_t dx = -r; dx <= r; ++dx) {
+      const int64_t d2 = dx * dx + dy * dy;
+      if (d2 > r * r || (best >= 0 && d2 >= best)) {continue;}
+      const int64_t x = static_cast<int64_t>(mx) + dx;
+      const int64_t y = static_cast<int64_t>(my) + dy;
+      if (x < 0 || y < 0) {continue;}
+      if (!groundOk(static_cast<unsigned int>(x), static_cast<unsigned int>(y))) {continue;}
+      best = d2;
+      ox = static_cast<unsigned int>(x);
+      oy = static_cast<unsigned int>(y);
+    }
+  }
+  return best >= 0;
+}
+
+bool ProblemSpec::takeoffOk(unsigned int mx, unsigned int my) const
+{
+  if (params_.min_takeoff_clearance <= 0.0 || clearance_.empty()) {return true;}
+  return clearance(mx, my) >= params_.min_takeoff_clearance - 1e-6;
+}
+
+bool ProblemSpec::landingOk(unsigned int mx, unsigned int my) const
+{
+  if (!groundOk(mx, my)) {return false;}
+  // 착륙점은 내려앉은 뒤 돌거나 움직일 수 있을 만큼 떨어져야 한다 (min_landing_clearance)
+  if (params_.min_landing_clearance > 0.0 && !clearance_.empty() &&
+    clearance(mx, my) < params_.min_landing_clearance - 1e-6)
+  {
+    return false;
+  }
+  // 주행은 미관측을 평지로 보고 들어가 본다 (가 보면 보인다).
+  // 착륙은 다르다 — 카메라가 못 본 장애물 윗면도 '평지'로 보이므로
+  // 거기 내려앉으면 장애물 속에 박힌다. 2026-10-02 시뮬에서 실제로 그랬다.
+  return !params_.land_only_on_observed || terrain_->observed(mx, my);
+}
+
+
+// ---------------------------------------------------------------------------
+// 경로 여유 — A* 가 로봇을 점으로 보고 장애물에 바짝 붙는 것을 막는다.
+//
+// 2026-10-02 시뮬: 경로가 상자 모서리를 바짝 돌아 로봇이 모서리에 박혔다
+// (base_map_h0.5, 3회 중 2회 aborted, 1회는 뒤집힘). Nav2 순정 플래너는 inflation
+// 비용을 이동 비용에 더해 가운데를 고르지만, 이 플래너는 inflation 을 충돌(253·254)
+// 에만 쓰고, 상자처럼 1.2 m 이하 장애물에는 inflation 자체가 안 붙는다.
+// 그래서 'modal 기준으로 설 수 없는 칸' 까지의 거리를 직접 재서
+//   (1) min_ground_clearance 보다 가까우면 주행·착륙 불가
+//   (2) 가까울수록 clearance_weight·exp(-decay·(d - min)) 만큼 1 m 당 비용 추가
+// 를 건다. 비용은 E·T 와 별도 항(CostAccumulator::clearance_penalty)이다.
+// ---------------------------------------------------------------------------
+bool ProblemSpec::groundObstacle(unsigned int mx, unsigned int my) const
+{
+  // groundOk 의 지형 판정과 같은 기준이다 — roverHLimit 이 우회와 밟고넘기를 가른다.
+  // 밟고넘기(0.7 m)에서는 0.5 m 상자가 장애물이 아니라 올라탈 곳이다.
+  // LayerTerrainSource 는 master LETHAL 칸을 h_impassable 로 돌려주므로 벽도 걸린다.
+  // 미관측 칸은 평지로 읽혀 장애물이 아니다 — '주행은 낙관' 과 같다.
+  return terrain_->heightAt(mx, my) > roverHLimit() + 1e-9;
+}
+
+void ProblemSpec::updateClearance()
+{
+  if (!clearanceEnabled()) {
+    clearance_.clear();
+    return;
+  }
+  const unsigned int nx = costmap_->getSizeInCellsX();
+  const unsigned int ny = costmap_->getSizeInCellsY();
+  const double res = costmap_->getResolution();
+  // 판정에 필요한 거리까지만 잰다. 그보다 먼 칸은 '충분히 멀다' 값으로 남는다.
+  const float far = static_cast<float>(
+    std::max(params_.clearance_range, params_.min_ground_clearance) + res);
+  clearance_.assign(static_cast<size_t>(nx) * ny, far);
+
+  // 장애물 칸 전부에서 동시에 퍼져 나가는 다익스트라 (8방향, 대각은 √2 칸).
+  // 정확한 유클리드 거리보다 최대 8 % 쯤 길게 나오지만 (chamfer 근사) 여유 판정에는 충분하다.
+  using Item = std::pair<float, size_t>;
+  std::priority_queue<Item, std::vector<Item>, std::greater<Item>> open;
+  for (unsigned int my = 0; my < ny; ++my) {
+    for (unsigned int mx = 0; mx < nx; ++mx) {
+      if (!groundObstacle(mx, my)) {continue;}
+      const size_t i = static_cast<size_t>(my) * nx + mx;
+      clearance_[i] = 0.0f;
+      open.push({0.0f, i});
+    }
+  }
+  while (!open.empty()) {
+    const Item top = open.top();
+    open.pop();
+    const float d = top.first;
+    const size_t i = top.second;
+    if (d > clearance_[i]) {continue;}   // 더 짧은 거리로 이미 갱신된 칸
+    const int mx = static_cast<int>(i % nx);
+    const int my = static_cast<int>(i / nx);
+    for (const auto & nb : kNeighbors8) {
+      const int x = mx + nb.dx;
+      const int y = my + nb.dy;
+      const bool inside = x >= 0 && y >= 0 &&
+        x < static_cast<int>(nx) && y < static_cast<int>(ny);
+      if (!inside) {continue;}
+      const float nd = d + static_cast<float>(nb.k * res);
+      if (nd >= far) {continue;}
+      const size_t j = static_cast<size_t>(y) * nx + static_cast<size_t>(x);
+      if (nd < clearance_[j]) {
+        clearance_[j] = nd;
+        open.push({nd, j});
+      }
+    }
+  }
+}
+
+double ProblemSpec::clearance(unsigned int mx, unsigned int my) const
+{
+  if (clearance_.empty() || !inBounds(mx, my)) {
+    return std::numeric_limits<double>::infinity();
+  }
+  return clearance_[static_cast<size_t>(my) * costmap_->getSizeInCellsX() + mx];
+}
+
+bool ProblemSpec::clearanceOk(unsigned int mx, unsigned int my) const
+{
+  if (params_.min_ground_clearance <= 0.0 || clearance_.empty()) {return true;}
+  // 출발점 주변은 풀어 준다 — 이미 장애물 옆에 서 있어도 빠져나갈 수 있게
+  if (relax_r_ > 0) {
+    const int64_t dx = static_cast<int64_t>(mx) - static_cast<int64_t>(relax_mx_);
+    const int64_t dy = static_cast<int64_t>(my) - static_cast<int64_t>(relax_my_);
+    const int64_t r = static_cast<int64_t>(relax_r_);
+    if (dx * dx + dy * dy <= r * r) {return true;}
+  }
+  // float 로 저장한 거리라 아주 작은 여유를 둔다 (6 칸 × 0.05 m = 0.30 이 걸러지지 않게)
+  return clearance(mx, my) >= params_.min_ground_clearance - 1e-6;
+}
+
+double ProblemSpec::clearancePenaltyPerMeter(unsigned int mx, unsigned int my) const
+{
+  if (params_.clearance_weight <= 0.0 || clearance_.empty()) {return 0.0;}
+  const double d = clearance(mx, my);
+  if (d >= params_.clearance_range) {return 0.0;}
+  // Nav2 InflationLayer 와 같은 모양 — 최소 여유에서 최대, 멀어질수록 지수적으로 준다
+  const double x = std::max(0.0, d - params_.min_ground_clearance);
+  return params_.clearance_weight * std::exp(-params_.clearance_decay * x);
+}
+
+double ProblemSpec::segmentClearancePenalty(double ax, double ay, double bx, double by) const
+{
+  if (params_.clearance_weight <= 0.0 || clearance_.empty()) {return 0.0;}
+  // 격자 간격으로 짚으며 groundEdge 와 같은 사다리꼴 규칙으로 더한다
+  const double d = std::hypot(bx - ax, by - ay);
+  const double res = costmap_->getResolution();
+  const int n = std::max(1, static_cast<int>(std::lround(d / res)));
+  const double step = d / n;
+  unsigned int mx = 0, my = 0;
+  const auto at = [&](double x, double y) {
+      return costmap_->worldToMap(x, y, mx, my) ? clearancePenaltyPerMeter(mx, my) : 0.0;
+    };
+  double total = 0.0;
+  double prev = at(ax, ay);
+  for (int i = 1; i <= n; ++i) {
+    const double t = static_cast<double>(i) / n;
+    const double cur = at(ax + (bx - ax) * t, ay + (by - ay) * t);
+    total += 0.5 * (prev + cur) * step;
+    prev = cur;
+  }
+  return total;
+}
+
 
 CostAccumulator ProblemSpec::groundEdge(
   unsigned int mx, unsigned int my,
   unsigned int nx, unsigned int ny, double dist) const
 {
-  if (!allowClimb()) {
-    return model_->groundMove(dist);
-  }
   // 올라가는 스텝에만 등반 비용이 붙는다 (roverClimbMove 주석 참고).
-  return model_->roverClimbMove(dist, terrain(nx, ny) - terrain(mx, my));
+  CostAccumulator acc = allowClimb() ?
+    model_->roverClimbMove(dist, terrain(nx, ny) - terrain(mx, my)) :
+    model_->groundMove(dist);
+  // 경로 여유 — 두 칸 값의 평균 × 거리 (사다리꼴). 꺼져 있으면 0 이라 예전과 같다.
+  acc.clearance_penalty =
+    0.5 * (clearancePenaltyPerMeter(mx, my) + clearancePenaltyPerMeter(nx, ny)) * dist;
+  return acc;
 }
 
 void ProblemSpec::buildAirLevels()
@@ -119,21 +383,45 @@ void ProblemSpec::buildAirLevels()
   //
   // CostmapTerrainSource 는 cost 를 4등급으로 읽으므로 후보가 많아야 3~4개다.
   // 상태공간이 그만큼만 늘어난다.
+  //
+  // 실제 높이(ElevationHeightLayer)를 쓰면 높이가 1 cm 단위로 많아서 air_level_step
+  // 간격으로 올림해 묶는다. 올림이라 묶인 후보로도 실제 높이 + 최소 여유를 지킨다.
+  //
+  // h + flight_clearance 가 천장 제약(z_max)을 넘어도 h + 최소 여유가 그 안이면
+  // z_max 를 후보로 넣는다. 등급 높이(0.60 m 하나)를 쓸 때는 이런 칸이 없었지만,
+  // 실제 높이에서는 0.95 ~ 1.2 m 장애물이 생기고 그 위로 갈 고도가 따로 있어야 한다.
+  const double step = params_.air_level_step;
+  const double min_clr = model_->minFlightClearance();
   std::set<double> heights;
   const unsigned int nx = costmap_->getSizeInCellsX();
   const unsigned int ny = costmap_->getSizeInCellsY();
   for (unsigned int my = 0; my < ny; ++my) {
     for (unsigned int mx = 0; mx < nx; ++mx) {
-      const double h = terrain_->heightAt(mx, my);
-      if (h > h_limit_) {continue;}      // 어차피 못 넘는 높이
+      // 충돌 칸(254·253)의 높이로는 후보를 만들지 않는다. 2026-11-26
+      //   벽면이 칸 경계에 있으면 카메라가 본 벽 점이 벽 앞 바닥 칸에 쌓여, 그 칸(253)이
+      //   0.84~0.95 m 로 기록됐다. 그 높이로 1.70 m 후보가 생겨 비행 상태가 두 배가 됐고
+      //   narrow1 + derived 계획이 매번 시간 초과였다. 이 칸은 주행 금지이고 비행도
+      //   airOkAt 이 높이 + 최소 여유를 그대로 요구하므로, 후보만 안 만들 뿐 피해 간다.
+      //   진짜 장애물의 안쪽 칸(200)은 충돌 칸이 아니라 후보가 그대로 생긴다.
+      if (terrain_->collides(mx, my)) {continue;}
+      double h = terrain_->heightAt(mx, my);
+      if (step > 0.0) {h = std::ceil(h / step - 1e-9) * step;}
+      if (h + min_clr > z_max_ + 1e-9) {continue;}      // 어떤 고도로도 못 넘는 높이
       heights.insert(h);
     }
   }
 
   std::set<double> levels;
-  for (const double h : heights) {
-    const double z = h + params_.flight_clearance;
-    if (z <= z_max_ + 1e-9) {levels.insert(z);}
+  for (const double h : heights) {           // std::set 이라 낮은 높이부터
+    const double z = std::min(h + params_.flight_clearance, z_max_);
+    // prune: 이미 있는 가장 높은 후보가 이 높이 + 최소 여유를 넘으면 그 후보로 넘는다.
+    // 높이를 올림차순으로 보므로 가장 높은 후보 하나만 보면 된다.
+    if (params_.prune_air_levels && !levels.empty() &&
+      *levels.rbegin() >= h + min_clr - 1e-9)
+    {
+      continue;
+    }
+    levels.insert(z);
   }
   // 최소 하나는 있어야 이륙이 가능하다 (평지 위 비행)
   if (levels.empty()) {
@@ -149,13 +437,81 @@ void ProblemSpec::buildAirLevels()
   }
 }
 
+bool ProblemSpec::airObservedOk(unsigned int mx, unsigned int my) const
+{
+  return !params_.fly_only_over_observed || terrain_->observed(mx, my);
+}
+
 bool ProblemSpec::airOkAt(unsigned int mx, unsigned int my, uint8_t level) const
 {
   if (!inBounds(mx, my)) {return false;}
   if (level >= air_levels_.size()) {return false;}
+  // 미관측 칸은 높이 0(평지)으로 읽혀, 그 위로 가장 낮은 고도가 나왔다.
+  // 실제로는 못 본 장애물이 있을 수 있다 — 높이를 모르면 날지 않는다.
+  if (!airObservedOk(mx, my)) {return false;}
   const double z = air_levels_[level];
-  const double h = terrain(mx, my);
+  const double h = airTerrain(mx, my);
   return z >= h + model_->minFlightClearance() - 1e-9 && z <= z_max_ + 1e-9;
+}
+
+double ProblemSpec::airTerrain(unsigned int mx, unsigned int my) const
+{
+  if (air_height_.empty()) {return terrain(mx, my);}
+  return air_height_[static_cast<size_t>(my) * costmap_->getSizeInCellsX() + mx];
+}
+
+void ProblemSpec::buildAirBody()
+{
+  // 몸체 반경 안 최대 높이 지도 (air_body_radius 주석). 원판 최대 필터를 두 단계로 만든다:
+  //   1) 행마다 반폭 w (0..r) 의 구간 최댓값
+  //   2) 칸마다, 위아래 행 dy 에서 반폭 floor(sqrt(r^2 - dy^2)) 의 값 중 최댓값
+  // r = 7 칸(0.35 m), 600x400 격자에서 약 2 천만 번 비교 — 계획마다 한 번이라 감당된다.
+  air_height_.clear();
+  if (params_.air_body_radius <= 0.0) {return;}
+  const int nx = static_cast<int>(costmap_->getSizeInCellsX());
+  const int ny = static_cast<int>(costmap_->getSizeInCellsY());
+  const double res = costmap_->getResolution();
+  const int r = static_cast<int>(std::ceil(params_.air_body_radius / res - 1e-9));
+  const size_t n = static_cast<size_t>(nx) * static_cast<size_t>(ny);
+
+  std::vector<float> base(n);
+  for (int y = 0; y < ny; ++y) {
+    for (int x = 0; x < nx; ++x) {
+      base[static_cast<size_t>(y) * nx + x] = static_cast<float>(
+        terrain(static_cast<unsigned int>(x), static_cast<unsigned int>(y)));
+    }
+  }
+  std::vector<int> half(r + 1);
+  for (int dy = 0; dy <= r; ++dy) {
+    half[dy] = static_cast<int>(std::floor(std::sqrt(static_cast<double>(r * r - dy * dy)) + 1e-9));
+  }
+  std::vector<std::vector<float>> rowmax(r + 1, std::vector<float>(n));
+  for (int w = 0; w <= r; ++w) {
+    auto & out = rowmax[w];
+    for (int y = 0; y < ny; ++y) {
+      const size_t row = static_cast<size_t>(y) * nx;
+      for (int x = 0; x < nx; ++x) {
+        float m = base[row + x];
+        const int x0 = std::max(0, x - w), x1 = std::min(nx - 1, x + w);
+        for (int k = x0; k <= x1; ++k) {
+          m = std::max(m, base[row + k]);
+        }
+        out[row + x] = m;
+      }
+    }
+  }
+  air_height_.assign(n, 0.0f);
+  for (int y = 0; y < ny; ++y) {
+    for (int x = 0; x < nx; ++x) {
+      float m = base[static_cast<size_t>(y) * nx + x];
+      for (int dy = -r; dy <= r; ++dy) {
+        const int yy = y + dy;
+        if (yy < 0 || yy >= ny) {continue;}
+        m = std::max(m, rowmax[half[std::abs(dy)]][static_cast<size_t>(yy) * nx + x]);
+      }
+      air_height_[static_cast<size_t>(y) * nx + x] = m;
+    }
+  }
 }
 
 bool ProblemSpec::diagOkGround(unsigned int mx, unsigned int my, int dx, int dy) const
@@ -198,11 +554,11 @@ void ProblemSpec::neighbors(const State & s, std::vector<Edge> & out) const
     }
     // 2) 이륙 — 어느 고도로 뜰지 여기서 정한다 (hybrid modal 에서만).
     //    3D 에서 고도를 정하는 유일한 순간이다. 이후 비행 구간 내내 고정된다.
-    if (allowFly()) {
+    if (allowFly() && takeoffOk(s.mx, s.my)) {
       for (size_t lv = 0; lv < air_levels_.size(); ++lv) {
         const auto level = static_cast<uint8_t>(lv);
         if (!airOkAt(s.mx, s.my, level)) {continue;}
-        out.push_back({{s.mx, s.my, AIR, level}, model_->takeoff(air_levels_[lv])});
+        out.push_back({{s.mx, s.my, AIR, level, 0, 0.0f}, model_->takeoff(air_levels_[lv])});
       }
     }
 
@@ -225,14 +581,28 @@ void ProblemSpec::neighbors(const State & s, std::vector<Edge> & out) const
         continue;
       }
 
+      // 비행 한 구간 거리 제약 (max_flight_segment). 정확한 누적 거리로 건다.
+      const double step = nb[i].k * res;
+      const double flown = static_cast<double>(s.flown) + step;
+      uint8_t fbin = 0;
+      if (limitsFlight()) {
+        // 1 mm 여유: mode_manager 는 착륙점까지의 거리를 좌표로 다시 재서
+        // dist > 한계 로 검사한다. 칸 중심 좌표의 부동소수 오차로 정확히 5.00 m
+        // 비행이 '초과' 로 찍힌 것을 확인했다.
+        if (flown > params_.max_flight_distance - 1e-3) {continue;}
+        fbin = static_cast<uint8_t>(std::min<double>(
+            n_fbins_ - 1, std::floor(flown / params_.flight_distance_bin)));
+      }
+
       // clearance 는 보수적으로 더 낮은 쪽을 쓴다
       const double clr = std::min(z - terrain(s.mx, s.my), z - terrain(ux, uy));
 
       out.push_back(
-        {{ux, uy, AIR, s.level}, model_->airMoveHorizontal(nb[i].k * res, clr)});
+        {{ux, uy, AIR, s.level, fbin, static_cast<float>(flown)},
+          model_->airMoveHorizontal(step, clr)});
     }
-    // 4) 착륙 — 로버가 설 수 있는 셀에만
-    if (groundOk(s.mx, s.my)) {
+    // 4) 착륙 — 로버가 설 수 있고, 센서가 본 셀에만 (landingOk 주석 참고)
+    if (landingOk(s.mx, s.my)) {
       out.push_back({{s.mx, s.my, GROUND, 0}, model_->landing(z)});
     }
   }
@@ -247,7 +617,7 @@ double ProblemSpec::heuristic(const State & s, const State & goal) const
   const double d_cells = params_.allow_diagonal ?
     (dx + dy) + (kSqrt2 - 2.0) * std::min(dx, dy) :
     (dx + dy);
-  return unit_cost_ground_ * d_cells * costmap_->getResolution();
+  return unit_cost_min_ * d_cells * costmap_->getResolution();
 }
 
 }  // namespace drobot_hybrid_planner
