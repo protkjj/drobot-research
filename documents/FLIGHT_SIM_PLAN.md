@@ -180,6 +180,46 @@ gz 제어기는 **속도만** 맞추고 적분항이 없다. 위치를 붙잡는
   물리 비행 값과 비교해 `energy_params_derived` 를 보정할 근거로 쓴다
   (모터 상수가 실물과 같아야 의미가 있다 — 5절 1).
 
+**결과 (완료 2026-11-29)**
+
+계산 (`drobot_energy_model/rotor_power.py`, gz MulticopterMotorModel 과 같은 식)
+- ω = 관절 속도 × `rotorVelocitySlowdownSim`(10), 추력 T = motorConstant·ω², 반토크 Q = momentConstant·T
+- 축 전력 P_shaft = Q·ω = momentConstant·motorConstant·ω³ — 시뮬이 로터에 실제로 쓴 일률
+- 전기 전력 = P_shaft / η (η 0.8, 모터+ESC 가정 — 시뮬 밖의 값)
+- 2.74 kg 호버: ω 887 rad/s, 축 약 380 W, **전기 약 480 W** (energy_params `hover_power` 50 W 의 약 10배.
+  `reference_power.yaml` 주석이 짐작한 280 W 보다도 크다)
+
+배선
+- `energy_logger`: `air_source: rotor_sim` (reference_power.yaml 기본) — `/joint_states` 로터 속도로
+  air 채널을 만들고 `/energy/air_power` (W, 20 Hz) 로 낸다. reference 합성은 노드 시계(sim time)로 적분
+  (벽시계로는 RTF < 1 일 때 부풀려졌다). `/battery_state` serial 은 `SIM-ROTOR+REFERENCE`.
+- `mode_manager`: 비행 구간 동안 적분해 계획값과 나란히 찍는다.
+- `record_run`: 실험 전체 적분 → JSON `flight_energy_sim_wh`, 계획 `plan_flight_energy_wh`.
+- `trial_summary`: 열 `flight_energy_sim_wh` 추가 (logging_config.yaml 스키마도).
+
+**고친 버그 (예전부터)** — 계획 비행 에너지를 이착륙점의 `estimated_energy_cost` 합으로 냈는데,
+그건 전환 비용뿐이고 순항은 `ModeSwitchPlan.total_flight_energy` 에만 있다 (hybrid_astar_planner.cpp).
+nogap 에서 1.44 Wh 로 적혔지만 실제 계획은 4.63 Wh. `trial_summary.flight_energy_wh` 를 total 로 고쳤다
+(예전 JSON 은 예전 방식). mode_manager 비교도 total 로 — 쌍이 여럿이면 구간별 순항이 메시지에 없어 비교하지 않는다.
+
+`base_map_h0.5_nogap` (`energy:=derived`), 3회:
+
+| | 실측 (시뮬 로터) | 계획 (energy_params_derived) |
+|---|---|---|
+| 비행 에너지 | **2.915 / 2.918 / 2.921 Wh** | 4.63 Wh (그중 이착륙 전환 1.44) |
+| 비행 시간 | 22.1 s (변신 제외) | 18.8 s |
+| 평균 전력 | **약 475 W** | — |
+
+해석 — 계획 모델이 **전력은 작게, 거리당 에너지는 크게** 잡는다
+- 실측은 시간에 비례한다 (저속 0.5 m/s 에서는 순항도 호버와 거의 같은 전력 — 약 475 W).
+  4.85 m 를 0.5 m/s 로 날면 순항만 약 1.3 Wh (0.27 Wh/m).
+- derived 의 `energy_per_meter` 0.6 Wh/m 는 0.5 m/s 에서 1080 W 에 해당하고, `hover_power` 50 W 와는 20배 어긋난다
+  (같은 파일 주석이 이미 지적). 합계가 실측보다 1.6배 큰 건 이 둘이 섞인 결과다.
+- 보정 제안: air_mode 를 **전력(W) × 시간** 으로 — hover ≈ 480 W (전기, η 0.8),
+  energy_per_meter ≈ 480 W / 0.5 m/s ≈ 0.27 Wh/m, 이착륙은 각자 시간 × 480 W (5 s → 0.67 Wh, 4 s → 0.53 Wh).
+  **단 모터 상수가 같은 급 쿼드 일반값(x500)이라, 실물 사양으로 다시 잰 뒤에 바꿀 것** — 지금 바꾸면 플래너의
+  지상/비행 선택이 근거 없이 뒤집힌다 (F-9, D-10 민감도 기록).
+
 ### F-5. 통합 시험 (2~3일)
 
 | 월드 | 왜 |

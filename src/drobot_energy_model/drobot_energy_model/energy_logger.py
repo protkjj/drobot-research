@@ -47,9 +47,11 @@ from pathlib import Path
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
-from sensor_msgs.msg import BatteryState
+from sensor_msgs.msg import BatteryState, JointState
 from std_msgs.msg import Float32, String
 from std_srvs.srv import Trigger
+
+from drobot_energy_model import rotor_power as rp
 
 # 채널 이름 — INA226 4개
 CHANNELS = ("air", "rover", "servo", "logic")
@@ -125,6 +127,14 @@ class EnergyLogger(Node):
         # ina226 | reference — reference 는 INA226 없이 표로 전력을 합성한다
         self.declare_parameter("source", "ina226")
         self.declare_parameter("pack_voltage_nominal", 22.2)
+        # reference 모드에서 air 채널을 어디서 얻나 (FLIGHT_SIM_PLAN.md F-4)
+        #   reference  표의 air_active (50 W 고정)
+        #   rotor_sim  시뮬 가상 로터의 회전 속도로 계산 (/joint_states, rotor_power.py)
+        self.declare_parameter("air_source", "reference")
+        self.declare_parameter("rotor_motor_constant", rp.MOTOR_CONSTANT)
+        self.declare_parameter("rotor_moment_constant", rp.MOMENT_CONSTANT)
+        self.declare_parameter("rotor_slowdown", rp.SLOWDOWN)
+        self.declare_parameter("rotor_drive_efficiency", rp.DRIVE_EFFICIENCY)
         for _k, _v in (("air_idle", 0.0), ("air_active", 50.0),
                        ("rover_idle", 0.5), ("rover_active", 18.0),
                        ("servo_idle", 0.6), ("servo_active", 6.0),
@@ -187,6 +197,21 @@ class EnergyLogger(Node):
                                 "logic_idle", "logic_active")}
         self.mode_state = "GROUND"     # mode_manager 의 /mode_state
         self.driving = False           # /cmd_vel 이 0 이 아닌가
+        self.air_source = self.get_parameter("air_source").value
+        self.rotor_w: float | None = None   # rotor_sim: 최신 전기 전력 (W)
+        self.rotor_args = dict(
+            motor_constant=float(self.get_parameter("rotor_motor_constant").value),
+            moment_constant=float(self.get_parameter("rotor_moment_constant").value),
+            slowdown=float(self.get_parameter("rotor_slowdown").value),
+            efficiency=float(self.get_parameter("rotor_drive_efficiency").value))
+        if self.source == "reference" and self.air_source == "rotor_sim":
+            # 비행 전력 실측(시뮬) — mode_manager·record_run 이 /energy/air_power 를 적분한다
+            self.create_subscription(JointState, "/joint_states", self._on_joints, 20)
+            self.air_pub = self.create_publisher(Float32, "/energy/air_power", 10)
+            self.create_timer(0.05, self._publish_air)       # 20 Hz
+            self.get_logger().info(
+                f"air_source=rotor_sim — 비행 전력을 가상 로터 회전 속도로 계산한다 "
+                f"(η {self.rotor_args['efficiency']:.2f}, /energy/air_power)")
         if self.source == "reference":
             self.create_subscription(String, "/mode_state",
                                      self._on_mode_state, 10)
@@ -315,9 +340,15 @@ class EnergyLogger(Node):
         그대로 쓰이게 하기 위해서다. 바뀌는 건 입력뿐이다.
         """
         flying = self.mode_state in ("TAKING_OFF", "FLYING", "LANDING")
-        now = time.time()
+        # 노드 시계 — use_sim_time 이면 sim time 이다. 벽시계로 적분하면 RTF < 1 일 때
+        # 에너지가 부풀려진다 (같은 시뮬 1 초에 벽시계가 더 흐른다).
+        now = self.get_clock().now().nanoseconds * 1e-9
+        if self.air_source == "rotor_sim":
+            air_w = self.rotor_w if self.rotor_w is not None else 0.0
+        else:
+            air_w = self.ref_w["air_active"] if flying else self.ref_w["air_idle"]
         watts = {
-            "air":   self.ref_w["air_active"] if flying else self.ref_w["air_idle"],
+            "air":   air_w,
             "rover": (self.ref_w["rover_active"]
                       if (not flying and self.driving) else self.ref_w["rover_idle"]),
             "servo": self.ref_w["servo_active"] if flying else self.ref_w["servo_idle"],
@@ -327,6 +358,16 @@ class EnergyLogger(Node):
             # logic 은 5V 강압 뒤 계통이라 팩 전압이 아니다
             v = 5.0 if c == "logic" else self.v_nom
             self.channels[c].update(v, w / v, now)
+
+    def _on_joints(self, msg: JointState) -> None:
+        """가상 로터 관절 속도 -> 비행 전기 전력 (rotor_power.py)."""
+        vel = rp.rotor_velocities(msg.name, msg.velocity)
+        if vel:
+            self.rotor_w = rp.rotor_power(vel, **self.rotor_args).electric_w
+
+    def _publish_air(self) -> None:
+        if self.rotor_w is not None:
+            self.air_pub.publish(Float32(data=float(self.rotor_w)))
 
     def _publish_battery(self) -> None:
         """배터리 상태를 내보낸다 — mode_manager 가 이륙 가부를 판단하는 근거.
@@ -346,8 +387,13 @@ class EnergyLogger(Node):
         msg.power_supply_technology = BatteryState.POWER_SUPPLY_TECHNOLOGY_LIPO
         # 측정값인지 추정값인지를 메시지에 박아둔다. 받는 쪽(mode_manager)과
         # 나중에 로그를 보는 사람이 구분할 수 있어야 한다.
-        msg.serial_number = ("REFERENCE-NOT-MEASURED"
-                             if self.source == "reference" else "INA226")
+        if self.source != "reference":
+            msg.serial_number = "INA226"
+        elif self.air_source == "rotor_sim":
+            # 비행은 시뮬 로터에서, 나머지 계통은 표에서 — 둘 다 실물 측정은 아니다
+            msg.serial_number = "SIM-ROTOR+REFERENCE"
+        else:
+            msg.serial_number = "REFERENCE-NOT-MEASURED"
 
         live = [c for c in CHANNELS if self.channels[c].has_data]
         if not live:
