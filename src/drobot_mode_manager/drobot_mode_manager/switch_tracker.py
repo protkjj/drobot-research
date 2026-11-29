@@ -87,9 +87,16 @@ class SwitchTracker:
                  battery_safety_margin: float = 1.2,
                  battery_capacity_wh: float = 100.0,
                  require_battery: bool = False,
-                 stop_timeout: float = 3.0):
+                 stop_timeout: float = 3.0,
+                 stop_radius: float = 0.10,
+                 pass_margin: float = 0.02):
         self.arrival_radius = arrival_radius
         self.stop_timeout = stop_timeout
+        # 달리는 중이면 반경에 들어오자마자 서지 않는다 — 감속이 빨라(0.1 s, 약 3 cm)
+        # 반경 가장자리, 이륙점 0.31 m 앞에 섰고 비행이 5.26 m 가 됐다 (11-29).
+        # 이륙점 stop_radius 안이거나, 가장 가까이 지난 뒤 pass_margin 만큼 멀어지면 선다.
+        self.stop_radius = stop_radius
+        self.pass_margin = pass_margin
         self.stop_started: float | None = None
         self.velocity_threshold = velocity_threshold
         self.cooldown_after_landing = cooldown_after_landing
@@ -256,7 +263,11 @@ class SwitchTracker:
             self.blocked_reason = None
 
         if tgt.is_takeoff and speed > self.velocity_threshold:
-            # 달리는 중이다 — 먼저 세운다 (STOPPING 주석)
+            # 달리는 중이다 — 이륙점에 충분히 가까워졌거나 스쳐 지났을 때 세운다
+            near = d <= self.stop_radius
+            passed = d > self.closest + self.pass_margin
+            if not (near or passed):
+                return None
             self.state = STOPPING
             self.stop_started = t
             return Arrival(self.idx, len(self.points), tgt, d, speed, False, False,

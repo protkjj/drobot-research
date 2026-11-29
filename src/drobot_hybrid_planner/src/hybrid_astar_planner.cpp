@@ -189,7 +189,13 @@ void HybridAStarPlanner::configure(
   spec_params_.flight_clearance = getD(node, p + "flight_clearance", 0.8);
   // 비행 한 구간 최대 거리 — 인터페이스 규약 SSOT max_flight_distance.
   // mode_manager 도 같은 값으로 검사한다. 0 이하면 제한 없음.
-  spec_params_.max_flight_distance = getD(node, p + "max_flight_segment", 5.0);
+  // 실행 오차 여유: 로봇은 이륙점에서 몇 cm 앞뒤에 서고 비행은 그 자리에서 시작한다
+  // (mode_manager STOPPING). 계획을 한계에 딱 붙이면(4.95 m) 실제 비행이 한계를 넘는다 —
+  // 11-29 시뮬에서 이륙점 0.31 m 앞에 서 5.26 m 가 됐다. SSOT 값(5.0)은 그대로 두고
+  // 계획에서만 margin 을 뺀다.
+  spec_params_.max_flight_distance = std::max(
+    0.0, getD(node, p + "max_flight_segment", 5.0) -
+    getD(node, p + "flight_segment_margin", 0.0));
   spec_params_.flight_distance_bin = getD(node, p + "flight_distance_bin", 0.25);
   // 경로 여유 — 기본 0 이면 꺼진다 (ProblemSpec::Params 주석 참고). nav2 yaml 에서 켠다.
   spec_params_.min_ground_clearance = getD(node, p + "min_ground_clearance", 0.0);

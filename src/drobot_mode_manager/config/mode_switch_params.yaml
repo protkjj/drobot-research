@@ -10,6 +10,9 @@ mode_manager:
     # 바꾸고 Nav2 컨트롤러(drobot_nav2_plugins::ModeAwareController)가 0 속도를 낸다.
     # 속도가 velocity_threshold 아래가 되면 변신을 시작한다. 넘으면 경고하고 그대로 이륙한다.
     stop_timeout: 3.0  # seconds
+    # 달리는 중이면 이륙점에서 이 거리 안에 들어오거나, 가장 가까이 지난 뒤에 선다.
+    # 반경(arrival_radius)에 들어오자마자 서면 이륙점 0.31 m 앞에 서서 비행이 길어졌다.
+    stop_radius: 0.10  # meters
 
     # 전환 쿨다운 — 착륙 후 최소 대기 시간
     cooldown_after_landing: 3.0  # seconds

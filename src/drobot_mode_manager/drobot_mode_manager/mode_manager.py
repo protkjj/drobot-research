@@ -122,6 +122,7 @@ class ModeManager(Node):
             require_battery=p("require_battery", False).value,
             # 이륙점에 닿아 정지를 기다리는 최대 시간. 넘으면 경고하고 이륙한다.
             stop_timeout=p("stop_timeout", 3.0).value,
+            stop_radius=p("stop_radius", 0.10).value,
         )
         self.warned_tf = False
         self.warned_batt = False

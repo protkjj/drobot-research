@@ -181,18 +181,31 @@ def test_moving_arrival_stops_before_takeoff():
 
     예전에는 반경에 들어오는 순간 0.4 m/s 로 달리면서 변신을 시작했다.
     """
-    tr = SwitchTracker(velocity_threshold=0.05, stop_timeout=3.0)
+    tr = SwitchTracker(velocity_threshold=0.05, stop_timeout=3.0, stop_radius=0.10)
     tr.set_plan(plan())
-    ev = tr.update(0.0, 1.5, 1.3, 0.40)                    # 0.30 m, 달리는 중
+    assert tr.update(0.0, 1.5, 1.3, 0.40) is None          # 0.30 m — 반경 안이지만 더 간다
+    ev = tr.update(0.2, 1.5, 1.55, 0.40)                   # 0.05 m — 이제 선다
     assert ev is not None and ev.stopping and not ev.stopped
     assert tr.state == STOPPING
-    assert tr.update(0.5, 1.5, 1.4, 0.20) is None          # 아직 감속 중
-    ev = tr.update(1.0, 1.5, 1.42, 0.01)                   # 섰다
+    assert tr.update(0.3, 1.5, 1.57, 0.20) is None         # 아직 감속 중
+    ev = tr.update(0.4, 1.5, 1.58, 0.01)                   # 섰다
     assert ev is not None and ev.state_from == STOPPING and ev.state_to == TAKING_OFF
     assert ev.stopped and not ev.stop_timed_out
-    assert abs(ev.stop_time - 1.0) < 1e-9
-    assert (ev.x, ev.y) == (1.5, 1.42)                     # 비행은 실제로 선 자리에서
+    assert abs(ev.stop_time - 0.2) < 1e-9
+    assert (ev.x, ev.y) == (1.5, 1.58)                     # 비행은 실제로 선 자리에서
+    assert ev.error_m < 0.05
     assert tr.state == TAKING_OFF
+
+
+def test_passing_beside_takeoff_point_stops_at_closest():
+    """옆으로 비켜 지나가도 가장 가까운 지점을 지나자마자 선다."""
+    tr = SwitchTracker(arrival_radius=0.35, stop_radius=0.10, pass_margin=0.02)
+    tr.set_plan(plan())                                    # 이륙점 (1.5, 1.6)
+    assert tr.update(0.0, 1.7, 1.4, 0.40) is None          # 0.28 m
+    assert tr.update(0.1, 1.7, 1.6, 0.40) is None          # 0.20 m — 가장 가까움
+    assert tr.update(0.2, 1.7, 1.65, 0.40) is None         # 0.206 m — 아직 여유 안
+    ev = tr.update(0.3, 1.7, 1.7, 0.40)                    # 0.224 m — 지났다
+    assert ev is not None and ev.stopping
 
 
 def test_stopped_arrival_takes_off_at_once():
@@ -207,7 +220,7 @@ def test_stop_timeout_takes_off_anyway():
     """stop_timeout 안에 안 서면 경고와 함께 이륙한다 (컨트롤러 감싸기가 없는 설정)."""
     tr = SwitchTracker(stop_timeout=3.0)
     tr.set_plan(plan())
-    tr.update(0.0, 1.5, 1.3, 0.40)
+    assert tr.update(0.0, 1.5, 1.55, 0.40).stopping
     assert tr.update(2.9, 1.5, 1.9, 0.40) is None
     ev = tr.update(3.1, 1.5, 2.0, 0.40)
     assert ev is not None and ev.stop_timed_out and not ev.stopped
@@ -218,7 +231,7 @@ def test_stopping_continues_outside_radius():
     """서는 동안 조금 미끄러져 반경 밖으로 나가도 이륙을 놓치지 않는다."""
     tr = SwitchTracker(arrival_radius=0.35)
     tr.set_plan(plan())
-    tr.update(0.0, 1.5, 1.3, 0.40)                         # 0.30 m 에서 정지 시작
+    assert tr.update(0.0, 1.5, 1.55, 0.40).stopping        # 0.05 m 에서 정지 시작
     ev = tr.update(0.8, 1.5, 2.0, 0.0)                     # 0.40 m 지나서 섰다
     assert ev is not None and ev.state_to == TAKING_OFF
 
@@ -227,6 +240,6 @@ def test_plan_rejected_while_stopping():
     """정지 중에도 새 계획은 받지 않는다."""
     tr = SwitchTracker()
     tr.set_plan(plan())
-    tr.update(0.0, 1.5, 1.3, 0.40)
+    tr.update(0.0, 1.5, 1.55, 0.40)
     assert tr.state == STOPPING
     assert tr.set_plan(plan(up_xy=(9.0, 9.0))) is False
