@@ -15,6 +15,9 @@
 #       DROBOT_ENERGY=derived ./sync.sh run medium_open   <- 비행이 선택되는 세트
 #       DROBOT_ENERGY=estimated_v1 DROBOT_LAUNCH_ARGS="use_prior_map:=true slam:=false" \
 #         ./sync.sh run scn_mixed                         <- 추정 에너지 세트 + 상황별 맵 (RUN 3-D)
+#       DROBOT_RUN_JSON=<경로>     결과 JSON 을 둘 곳 (기본 benchmark/results/sim_<월드>_<세트>.json)
+#       DROBOT_RUN_SUMMARY=<경로>  요약 한 줄을 덧붙일 CSV (기본 data/trial_summary.csv, 빈 값이면 안 씀)
+#       같은 조합을 여러 번 돌리고 집계하려면 tools/run_batch.py (RUN 3-E)
 #   ./sync.sh stop         시뮬레이션 종료
 #
 # 주의: 빌드와 시뮬레이션을 동시에 돌리지 않는다.
@@ -293,6 +296,42 @@ do_run() {
   [ -n "${DROBOT_RUN_GOAL:-}" ] && extra="$extra --goal $DROBOT_RUN_GOAL"
   [ -n "${DROBOT_RUN_TIMEOUT:-}" ] && extra="$extra --timeout $DROBOT_RUN_TIMEOUT"
 
+  # 결과 JSON 을 둘 곳 (이 스크립트를 돌리는 쪽의 경로). 기본은
+  # benchmark/results/sim_<월드>_<세트>.json 이고 돌릴 때마다 덮어쓴다.
+  # 같은 조합을 여러 번 돌릴 때는(tools/run_batch.py) 실행마다 다른 이름을 준다 —
+  # 저장소에 넣어 둔 기록을 덮어쓰지 않게. 이때는 원격의 임시 파일도 이름을 따로 쓰고
+  # 회수한 뒤 지운다.
+  #   DROBOT_RUN_JSON=dumps/try/blocked_1.json ./sync.sh run scn_blocked
+  local dest="$LOCAL_DIR/benchmark/results/$json"
+  local keep_remote=1
+  if [ -n "${DROBOT_RUN_JSON:-}" ]; then
+    dest="$DROBOT_RUN_JSON"
+    json="sim_$(basename "$dest")"          # 저장소 루트의 /sim_*.json 은 .gitignore 에 있다
+    keep_remote=0
+    case "$json" in
+      *[!A-Za-z0-9._-]*)
+        echo "오류: DROBOT_RUN_JSON 의 파일 이름에는 영숫자와 . _ - 만 쓸 수 있다 ($(basename "$dest"))" >&2
+        return 1 ;;
+    esac
+  fi
+
+  # 요약 한 줄(trial_summary)을 덧붙일 CSV. 컨테이너 안에서 쓰는 경로라 저장소 기준
+  # 상대 경로로 준다 (/app = 저장소 루트). 이미 있는 폴더여야 호스트 사용자가 지울 수 있다.
+  #   안 주면   data/trial_summary.csv — 팀의 실험 기록이다
+  #   경로      그 파일에 (시험 삼아 돌리는 실행을 팀 기록에 섞지 않을 때)
+  #   빈 값     남기지 않는다:  DROBOT_RUN_SUMMARY= ./sync.sh run scn_open
+  local summary_file=""
+  if [ -n "${DROBOT_RUN_SUMMARY+x}" ]; then
+    case "$DROBOT_RUN_SUMMARY" in
+      *[!A-Za-z0-9._/-]*)
+        echo "오류: DROBOT_RUN_SUMMARY 에는 영숫자와 . _ - / 만 쓸 수 있다 ($DROBOT_RUN_SUMMARY)" >&2
+        return 1 ;;
+    esac
+    summary_file="$DROBOT_RUN_SUMMARY"
+    # 큰따옴표째 넘긴다 — 빈 값이 빈 인자("")로 가야 record_run 이 '안 씀' 으로 읽는다
+    extra="$extra --summary \"$summary_file\""
+  fi
+
   ensure_container || return 1
   stop_sim
   do_sim "" "$world" "$planner" headless
@@ -343,20 +382,43 @@ do_run() {
   # 예전엔 -u 로 띄웠는데 ROS(DDS)가 다른 사용자끼리 통신하지 못해서
   # 토픽을 하나도 못 받고 목표도 bt_navigator 에 닿지 않았다 (2026-10-02).
   # 결과 파일만 호스트 사용자에게 돌려준다.
-  echo "==> 목표 전송 + 궤적 기록: $world"
+  #
+  # --energy 로 이 실행의 에너지 세트를 알려 준다 (2026-11-29). JSON 에 남고, 요약의 에너지
+  # 세 칸이 그 세트의 계수로 채워진다 — 플래너의 에너지 모델을 실제로 간 궤적에 적용한
+  # 모델 값이다 (측정 아님, executed_energy.py).
+  # 기록 전에 지난 실행의 임시 파일을 지운다. 남아 있으면 record_run 이 기록에 실패했을 때
+  # 지난 결과가 이번 것처럼 회수된다.
+  # --planner 로 어느 방식으로 돌렸는지도 넘긴다. 예전에는 넘기지 않아 무엇으로 돌리든
+  # 요약의 planner 열에 proposed 로 적혔다.
+  echo "==> 목표 전송 + 궤적 기록: $world (플래너 $planner · 에너지 세트 $energy)"
   ssh -t "$REMOTE" "docker exec drobot_ros2 bash -lc '
       cd /app && source /opt/ros/jazzy/setup.bash && source install/setup.bash
+      rm -f /app/$json
       python3 src/drobot_experiments/drobot_experiments/record_run.py \
-        --world $world --out /app/$json $extra
-      chown \$(stat -c %u:%g /app) /app/$json /app/mode_manager.log 2>/dev/null || true
+        --world $world --planner $planner --out /app/$json --energy $energy $extra
+      chown \$(stat -c %u:%g /app) /app/$json /app/mode_manager.log $summary_file 2>/dev/null || true
     '"
 
   echo "==> 결과 회수"
-  rsync -az "$REMOTE:$REMOTE_DIR/$json" "$LOCAL_DIR/benchmark/results/$json"
-  echo "    benchmark/results/$json"
+  mkdir -p "$(dirname "$dest")"
+  if ! rsync -az "$REMOTE:$REMOTE_DIR/$json" "$dest"; then
+    # 예전에는 여기서 스크립트가 그대로 죽어 (set -e) 시뮬이 켜진 채 남았다.
+    echo "!! 결과 JSON 이 없다 — record_run 이 기록하지 못했다. 위 출력을 볼 것" >&2
+    stop_sim
+    return 1
+  fi
+  # 저장소 안이면 저장소 기준 경로로 보여 준다
+  local shown="$dest"
+  case "$dest" in
+    "$LOCAL_DIR"*) shown="${dest#"$LOCAL_DIR"}"; shown="${shown#/}" ;;
+  esac
+  echo "    $shown"
+  if [ "$keep_remote" = 0 ]; then
+    ssh "$REMOTE" "rm -f $REMOTE_DIR/$json" || true
+  fi
 
   stop_sim
-  echo "==> 그림: python3 benchmark/plot_sim_run.py benchmark/results/$json"
+  echo "==> 그림: python3 benchmark/plot_sim_run.py $shown"
 }
 
 case "${1:-sync}" in

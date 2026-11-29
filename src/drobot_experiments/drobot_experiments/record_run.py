@@ -17,10 +17,15 @@
 
 끝나면 trial_summary.csv 에 한 줄을 덧붙인다 (빌드 매니페스트의 C 완료 기준).
 
+에너지 — --energy 로 이 실행에 쓴 에너지 세트 이름을 준다 (launch 의 energy:= 와 같은 값)
+    JSON 에 energy_set 으로 남고, 요약의 에너지 세 칸이 그 세트의 계수로 채워진다.
+    값은 플래너의 에너지 모델을 실제로 간 궤적에 적용한 것이다 — 측정이 아니다
+    (executed_energy.py). 안 주면 에너지 칸은 빈다.
+
 이 파일은 colcon 설치 없이 python3 로 바로 실행된다 — 빌드가 필요 없다.
 
 사용법 (컨테이너 안에서)
-    python3 record_run.py --world easy_open --out /app/sim_easy_open.json
+    python3 record_run.py --world easy_open --energy derived --out /app/sim_easy_open.json
 """
 from __future__ import annotations
 
@@ -45,10 +50,10 @@ from nav2_msgs.action import NavigateToPose
 
 # 같은 패키지. 설치 전 python3 로 직접 돌릴 때를 위해 경로를 보탠다.
 try:
-    from drobot_experiments import trial_summary
+    from drobot_experiments import executed_energy, trial_summary
 except ImportError:
     sys.path.insert(0, str(FsPath(__file__).resolve().parents[1]))
-    from drobot_experiments import trial_summary
+    from drobot_experiments import executed_energy, trial_summary
 
 try:
     from drobot_msgs.msg import ModeSwitchPlan
@@ -89,11 +94,16 @@ LATCHED = QoSProfile(depth=1,
 
 
 class Recorder(Node):
-    def __init__(self, world: str, goal_xy, timeout: float):
+    def __init__(self, world: str, goal_xy, timeout: float, energy_set: str | None = None,
+                 planner: str | None = None):
         super().__init__("drobot_run_recorder")
         self.world = world
         self.goal_xy = goal_xy
         self.timeout = timeout
+        # 이 실행에 쓴 에너지 세트 이름 (launch 의 energy:=). 여기서는 적어 두기만 한다 —
+        # 실행 에너지를 어느 계수로 매길지 나중에 알 수 있게.
+        self.energy_set = energy_set
+        self.planner = planner      # 어느 방식으로 돌렸나 (RUN 3-F) — 기록에 남긴다
 
         self.plan = []            # 플래너가 낸 마지막 계획
         self.plan_history = 0     # 재계획 횟수 — 몇 번 다시 짰는지
@@ -102,6 +112,7 @@ class Recorder(Node):
         self.n_plans = 0          # 받은 전환 계획 수
         self.n_plans_switch = 0   # 그중 전환점이 있던 것
         self.mode_timeline = []   # [(t, 상태)] — 실제로 수행된 전이
+        self.takeoff_plans = []   # [{t, switches}] — 이륙할 때마다 그때 유효하던 전환 계획
         self.mode_now = None
         self.cmd = []             # 컨트롤러 명령 [(t, vx, wz)]
         self.t_goal = None        # 목표를 보낸 시각
@@ -158,7 +169,14 @@ class Recorder(Node):
         계획이 비어 올 수도 있다. 실제로 몇 번 전환했는지는 이쪽이 진실이다.
         """
         if msg.data != self.mode_now:
-            self.mode_timeline.append((round(time.time() - self.t0, 3), msg.data))
+            t = round(time.time() - self.t0, 3)
+            self.mode_timeline.append((t, msg.data))
+            if msg.data == "TAKING_OFF":
+                # 이 이륙에 쓰인 계획을 따로 남긴다. self.switches 는 '마지막으로 받은' 계획이라
+                # 착륙 뒤 재계획에서 스쳐 간 다른 계획으로 바뀐다 — scn_blocked 기록의
+                # mode_switches 는 실제로 넘은 바리케이드가 아니라 목표 앞 0.2 m 짜리였다.
+                # 실행 에너지의 고도 항은 여기 남긴 계획의 비행 고도로 매긴다.
+                self.takeoff_plans.append({"t": t, "switches": list(self.switches)})
             self.mode_now = msg.data
 
     def _on_switch(self, msg):
@@ -229,6 +247,8 @@ class Recorder(Node):
     def dump(self, path: str):
         data = {
             "world": self.world,
+            "energy_set": self.energy_set,
+            "planner": self.planner,
             "goal": list(self.goal_xy),
             "result": self.result,
             "n_replans": self.plan_history,
@@ -239,6 +259,7 @@ class Recorder(Node):
             "n_plans": self.n_plans,
             "n_plans_with_switches": self.n_plans_switch,
             "mode_timeline": self.mode_timeline,
+            "takeoff_plans": self.takeoff_plans,
             "duration_s": round(time.time() - self.t0, 2),
             "planner_time_s": (round(self.planner_time, 3)
                                if self.planner_time is not None else None),
@@ -276,16 +297,21 @@ def main():
                     help="기록 후 계획 경로를 latch 토픽으로 계속 발행 (RViz 캡처용)")
     ap.add_argument("--summary", default="/app/data/trial_summary.csv",
                     help="한 줄 요약을 덧붙일 CSV ('' 로 두면 안 씀)")
-    ap.add_argument("--planner", default="proposed",
-                    choices=["smac2d", "drone_only", "shortest_hybrid", "proposed"],
-                    help="어느 플래너로 돌렸는지 — 요약 표의 비교 축")
+    ap.add_argument("--planner", default="proposed", choices=trial_summary.PLANNERS,
+                    help="어느 플래너(방식)로 돌렸는지 — 요약 표의 비교 축. "
+                         "./sync.sh run <world> <planner> 가 넘긴다")
     ap.add_argument("--goal", type=float, nargs=2, metavar=("X", "Y"), default=None,
                     help="목표를 직접 준다 (기본: 월드별 GOALS). 특정 상황 재현용")
+    ap.add_argument("--energy", default=None, metavar="SET",
+                    help="이 실행에 쓴 에너지 세트 이름 — launch 의 energy:= 와 같은 값 "
+                         "(default | derived | estimated_v0 | estimated_v1). JSON 에 남기고 "
+                         "요약의 에너지 칸을 이 세트의 계수로 채운다 (모델 값, 측정 아님). "
+                         "안 주면 에너지 칸은 빈다")
     a = ap.parse_args()
 
     rclpy.init()
     goal = tuple(a.goal) if a.goal else GOALS[a.world]
-    node = Recorder(a.world, goal, a.timeout)
+    node = Recorder(a.world, goal, a.timeout, a.energy, a.planner)
 
     # Nav2 가 뜨고 초기 위치가 잡힐 때까지 잠깐 받아둔다
     node.get_logger().info("토픽 수신 대기 (5초)")
@@ -295,6 +321,17 @@ def main():
 
     ok = node.send_goal()
     node.dump(a.out)
+
+    # 실행 에너지 — 플래너의 에너지 모델을 실제로 간 궤적에 적용한 값 (측정 아님).
+    # 계획에 비행이 있었어도 이륙하지 않았으면 비행 에너지는 0 이다.
+    energy, why = executed_energy.energy_for_run(json.load(open(a.out)))
+    if energy is not None:
+        print(f"  모델 에너지 [{energy.set_name}] {executed_energy.describe(energy)}"
+              "  (측정 아님)")
+        for note in energy.executed.notes:
+            print(f"    · {note}")
+    else:
+        print(f"  모델 에너지 — 계산 안 함: {why}")
 
     if a.summary:
         # 요약은 실패한 run 도 남긴다. 실패가 몇 번이었는지가

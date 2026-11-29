@@ -1,0 +1,520 @@
+#!/usr/bin/env python3
+"""실행 에너지 계산(executed_energy)과 요약(trial_summary) 단위 테스트 — ROS 없이 돈다.
+
+여기서 확인하는 것
+    - 지상만 간 실행, 비행 한 번, 계획만 하고 실행하지 않은 비행, 세트 이름이 없는 기록
+    - 이륙 실패·기록이 중간에 끝난 경우·animate 백엔드 같은 가장자리
+    - 세트 이름 -> energy_params*.yaml 대응과 저장소의 실제 파일
+    - trial_summary.csv 의 열이 logging_config.yaml 과 같은지
+    - 저장소에 있는 Gazebo 기록 두 건이 플래너의 첫 계획값(4.17 · 0.57 Wh) 근처인지
+
+실행
+    python3 -m pytest src/drobot_experiments/test -q
+"""
+from __future__ import annotations
+
+import csv
+import json
+import math
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from drobot_experiments import executed_energy as ee   # noqa: E402
+from drobot_experiments import trial_summary           # noqa: E402
+
+PKG = Path(__file__).resolve().parents[1]
+REPO = PKG.parents[1]
+RESULTS = REPO / "benchmark" / "results"
+
+# 시험용 계수 — 손으로 검산하기 쉬운 값. 저장소의 세트와 무관하다.
+G, A, UP, DN, ALT = 0.03, 0.5, 1.4, 1.1, 0.04
+
+
+def write_set(folder: Path, name: str, **override) -> Path:
+    """energy_params*.yaml 한 장을 만든다 (저장소 파일과 같은 구조)."""
+    p = {
+        "ground_mode": {"energy_per_meter": G, "speed": 0.3},
+        "air_mode": {"energy_per_meter": A, "hover_power": 900.0, "speed": 0.5},
+        "mode_switch": {"takeoff_energy": UP, "takeoff_time": 5.0,
+                        "landing_energy": DN, "landing_time": 4.0,
+                        "energy_per_altitude_meter": ALT},
+        "idle_power": {"enabled": False, "ground_w": 0.0, "air_w": 0.0},
+    }
+    for key, value in override.items():
+        if isinstance(value, dict):
+            p.setdefault(key, {}).update(value)
+        else:
+            p[key] = value
+    fname = "energy_params.yaml" if name == "default" else f"energy_params_{name}.yaml"
+    path = folder / fname
+    path.write_text(yaml.safe_dump({"energy_model": {"ros__parameters": p}}))
+    return path
+
+
+@pytest.fixture
+def cfg(tmp_path) -> Path:
+    write_set(tmp_path, "default")
+    write_set(tmp_path, "t1")
+    return tmp_path
+
+
+class Track:
+    """odom 기록을 손으로 만든다 — record_run 과 같은 [t, x, y, yaw], 50 Hz."""
+
+    def __init__(self, x=0.0, y=0.0, dt=0.02):
+        self.t, self.x, self.y, self.dt = 0.0, x, y, dt
+        self.odom = [[0.0, x, y, 0.0]]
+        self.timeline = [[0.0, "GROUND"]]
+
+    def _put(self, dt, x, y):
+        self.t = round(self.t + dt, 6)
+        self.x, self.y = x, y
+        self.odom.append([self.t, x, y, 0.0])
+
+    def drive_to(self, x, y, v=0.4):
+        d = math.hypot(x - self.x, y - self.y)
+        n = max(1, round(d / (v * self.dt)))
+        x0, y0 = self.x, self.y
+        for i in range(1, n + 1):
+            self._put(self.dt, x0 + (x - x0) * i / n, y0 + (y - y0) * i / n)
+        return self
+
+    def wait(self, seconds):
+        for _ in range(round(seconds / self.dt)):
+            self._put(self.dt, self.x, self.y)
+        return self
+
+    def jump_to(self, x, y, dt=0.12):
+        """hop 백엔드가 로봇을 착륙점에 놓는 순간 — odom 한 걸음."""
+        self._put(dt, x, y)
+        return self
+
+    def state(self, name):
+        self.timeline.append([self.t, name])
+        return self
+
+    def fly_hop(self, x, y, wait=12.0):
+        """정상 비행 한 번: STOPPING -> TAKING_OFF -> (대기) -> 점프 -> FLYING -> GROUND."""
+        self.state("STOPPING").wait(0.06).state("TAKING_OFF").wait(wait)
+        self.jump_to(x, y).wait(3.0).state("FLYING").wait(0.02).state("GROUND")
+        return self
+
+    def run(self, **extra) -> dict:
+        d = {"world": "t", "result": "succeeded", "odom": self.odom,
+             "mode_timeline": self.timeline, "mode_switches": [],
+             "duration_s": self.t, "planner_time_s": 0.5}
+        d.update(extra)
+        return d
+
+
+def plan(up, down, alt=0.8, pair=0, up_wh=1.45, down_wh=1.17) -> list[dict]:
+    """전환 계획 한 쌍 (record_run 의 mode_switches 와 같은 모양)."""
+    return [
+        {"x": up[0], "y": up[1], "altitude": alt, "type": 0, "energy_wh": up_wh, "pair_id": pair},
+        {"x": down[0], "y": down[1], "altitude": alt, "type": 1, "energy_wh": down_wh,
+         "pair_id": pair},
+    ]
+
+
+def hop_wh(dist, alt=0.8) -> float:
+    return (UP + ALT * alt) + A * dist + (DN + ALT * alt)
+
+
+# ---------------------------------------------------------------------------
+# 과제에서 요구한 네 경우
+# ---------------------------------------------------------------------------
+def test_ground_only_run(cfg):
+    """지상만 간 실행: 지상 = 계수 x 궤적 길이, 비행 0, 합 = 지상."""
+    tr = Track(1.0, 3.0).wait(2.0).drive_to(10.0, 3.0).drive_to(10.0, 5.0).drive_to(19.0, 5.0)
+    e, why = ee.energy_for_run(tr.run(energy_set="t1"), config_dir=cfg)
+    assert e is not None, why
+    assert e.set_name == "t1"
+    assert e.executed.hops == []
+    assert e.executed.ground_m == pytest.approx(20.0, abs=1e-6)
+    assert e.ground_wh == pytest.approx(G * 20.0)
+    assert e.flight_wh == 0.0
+    assert e.total_wh == pytest.approx(e.ground_wh)
+
+
+def test_one_hop(cfg):
+    """비행 한 번: 뛴 거리는 지상에서 빼고, 비행 = 이륙 + 고도 항 + 거리 + 착륙 + 고도 항."""
+    tr = Track(1.0, 3.0).drive_to(9.0, 3.0)
+    t_up = tr.t + 0.06                       # fly_hop 이 TAKING_OFF 를 찍을 시각
+    tr.fly_hop(11.0, 3.0).drive_to(19.0, 3.0)
+    run = tr.run(energy_set="t1",
+                 takeoff_plans=[{"t": round(t_up, 6), "switches": plan((9.05, 3.0), (11.0, 3.0))}],
+                 # 마지막으로 받은 계획은 다른 것 (고도도 다르다) — 쓰이면 안 된다
+                 mode_switches=plan((18.8, 2.9), (19.0, 2.9), alt=1.5))
+    e, why = ee.energy_for_run(run, config_dir=cfg)
+    assert e is not None, why
+    assert len(e.executed.hops) == 1
+    hop = e.executed.hops[0]
+    assert hop.method == "jump"
+    assert hop.distance_m == pytest.approx(2.0)
+    assert hop.start == pytest.approx((9.0, 3.0)) and hop.end == pytest.approx((11.0, 3.0))
+    assert (hop.altitude_m, hop.altitude_from) == (0.8, "takeoff_plan")
+    assert e.executed.path_m == pytest.approx(18.0)       # odom 길이에는 뛴 거리가 들어 있다
+    assert e.executed.ground_m == pytest.approx(16.0)     # 지상 거리에서는 뺀다
+    assert e.ground_wh == pytest.approx(G * 16.0)
+    assert e.flight_wh == pytest.approx(hop_wh(2.0))
+    assert e.flight_wh == pytest.approx(1.4 + 0.032 + 1.0 + 1.1 + 0.032)   # 손으로 푼 값
+    assert e.total_wh == pytest.approx(e.ground_wh + e.flight_wh)
+    assert e.executed.unconfirmed_takeoffs == 0 and e.executed.notes == []
+
+
+def test_planned_but_not_executed_hop(cfg):
+    """계획에 비행이 있었지만 이륙하지 않았다 -> 비행 에너지 0 (trial 27·31 의 2.62 Wh)."""
+    tr = Track(1.0, 3.0).drive_to(10.0, 5.2).drive_to(19.0, 3.0)
+    run = tr.run(energy_set="t1", n_plans=66, n_plans_with_switches=1,
+                 mode_switches=plan((10.375, 5.175), (10.625, 5.175)))
+    e, why = ee.energy_for_run(run, config_dir=cfg)
+    assert e is not None, why
+    assert e.executed.hops == [] and e.flight_wh == 0.0
+    assert e.total_wh == pytest.approx(e.ground_wh)
+
+    row = trial_summary.summarize(run, "proposed", 1)
+    # 저장소의 세트가 아니라서(t1) 여기서는 에너지 칸이 비지만, 계획값 2.62 가 찍히면 안 된다
+    assert row["flight_energy_wh"] != 2.62
+    run["energy_set"] = "estimated_v1"
+    row = trial_summary.summarize(run, "proposed", 1)
+    assert row["num_switches"] == 0
+    assert row["flight_energy_wh"] == 0.0
+    assert row["ground_energy_wh"] == pytest.approx(row["total_energy_wh"])
+    assert row["total_energy_wh"] > 0.0
+
+
+def test_missing_set_name(cfg):
+    """세트 이름이 없는 옛 기록: 죽지 않고 에너지 칸만 비운다. 세트를 주면 계산한다."""
+    run = Track(1.0, 3.0).drive_to(19.0, 3.0).run()
+    assert "energy_set" not in run
+    e, why = ee.energy_for_run(run, config_dir=cfg)
+    assert e is None and "세트" in why
+
+    row = trial_summary.summarize(run, "proposed", 7)
+    assert row["total_energy_wh"] == trial_summary.UNKNOWN
+    assert row["ground_energy_wh"] == trial_summary.UNKNOWN
+    assert row["flight_energy_wh"] == trial_summary.UNKNOWN
+    assert row["total_distance_m"] == pytest.approx(18.0)      # 나머지 칸은 그대로 채운다
+    assert row["success"] is True
+
+    e, why = ee.energy_for_run(run, fallback_set="t1", config_dir=cfg)
+    assert e is not None and e.ground_wh == pytest.approx(G * 18.0)
+    row = trial_summary.summarize(run, "proposed", 7, energy_set="estimated_v1")
+    assert row["flight_energy_wh"] == 0.0 and row["total_energy_wh"] > 0.0
+
+
+# ---------------------------------------------------------------------------
+# 세트 이름과 파일
+# ---------------------------------------------------------------------------
+def test_recorded_set_name_wins_over_fallback(cfg):
+    write_set(cfg, "other", ground_mode={"energy_per_meter": 0.5})
+    run = Track().drive_to(10.0, 0.0).run(energy_set="t1")
+    e, _ = ee.energy_for_run(run, fallback_set="other", config_dir=cfg)
+    assert e.set_name == "t1" and e.ground_wh == pytest.approx(G * 10.0)
+
+
+@pytest.mark.parametrize("name", ["nosuch", "../etc/passwd", "a b", ""])
+def test_unknown_or_bad_set_name_does_not_crash(cfg, name):
+    run = Track().drive_to(5.0, 0.0).run(energy_set=name)
+    e, why = ee.energy_for_run(run, config_dir=cfg)
+    assert e is None and why
+    row = trial_summary.summarize(run, "proposed", 1)
+    assert row["total_energy_wh"] == trial_summary.UNKNOWN
+
+
+def test_set_name_maps_to_file(cfg):
+    assert ee.config_file("default", cfg).name == "energy_params.yaml"
+    assert ee.config_file("derived", cfg).name == "energy_params_derived.yaml"
+    assert ee.config_file("estimated_v0", cfg).name == "energy_params_estimated_v0.yaml"
+    assert ee.config_file("estimated_v1", cfg).name == "energy_params_estimated_v1.yaml"
+    assert ee.known_sets(cfg) == ["default", "t1"]
+
+
+def test_repo_sets_load():
+    """저장소의 네 세트가 실제로 읽히고, 값이 파일에 적힌 것과 같다."""
+    assert ee.default_config_dir() == REPO / "src" / "drobot_hybrid_planner" / "config"
+    assert set(ee.known_sets()) >= {"default", "derived", "estimated_v0", "estimated_v1"}
+    v1 = ee.load_coefficients("estimated_v1")
+    assert (v1.ground_wh_per_m, v1.air_wh_per_m) == (0.03056, 0.5694)
+    assert (v1.takeoff_wh, v1.landing_wh, v1.wh_per_altitude_m) == (1.424, 1.139, 0.0354)
+    assert v1.altitude_cost_on_landing is True
+    # 플래너가 전환 계획에 적는 값과 같아야 한다 (기록의 energy_wh 1.45232 · 1.16732)
+    assert v1.takeoff_energy(0.8) == pytest.approx(1.45232)
+    assert v1.landing_energy(0.8) == pytest.approx(1.16732)
+    d = ee.load_coefficients("default")
+    assert (d.ground_wh_per_m, d.air_wh_per_m, d.takeoff_wh, d.landing_wh) == (0.5, 2.0, 5.0, 3.0)
+    for name in ("derived", "estimated_v0"):
+        assert ee.load_coefficients(name).set_name == name
+
+
+def test_landing_altitude_term_follows_flag(tmp_path):
+    write_set(tmp_path, "noalt", apply_altitude_cost_to_landing=False)
+    c = ee.load_coefficients("noalt", tmp_path)
+    assert c.takeoff_energy(1.0) == pytest.approx(UP + ALT)
+    assert c.landing_energy(1.0) == pytest.approx(DN)
+
+
+def test_idle_power_set_is_refused(tmp_path):
+    """idle 보정이 켜진 세트는 플래너 쪽 에너지 정의가 달라진다 — 조용히 계산하지 않는다."""
+    write_set(tmp_path, "idle", idle_power={"enabled": True, "ground_w": 20.0})
+    with pytest.raises(ee.EnergyUnavailable):
+        ee.load_coefficients("idle", tmp_path)
+    e, why = ee.energy_for_run(Track().drive_to(5.0, 0.0).run(energy_set="idle"),
+                               config_dir=tmp_path)
+    assert e is None and "idle" in why
+
+
+def test_broken_yaml_is_unavailable(tmp_path):
+    (tmp_path / "energy_params_broken.yaml").write_text("energy_model: {ros__parameters: {}}\n")
+    (tmp_path / "energy_params_empty.yaml").write_text("")
+    for name in ("broken", "empty"):
+        with pytest.raises(ee.EnergyUnavailable):
+            ee.load_coefficients(name, tmp_path)
+
+
+# ---------------------------------------------------------------------------
+# 비행 판정의 가장자리
+# ---------------------------------------------------------------------------
+def test_failed_takeoff_attempts_are_not_flights(cfg):
+    """TAKING_OFF 가 찍혀도 위치가 안 뛰고 FLYING 도 없으면 비행이 아니다."""
+    tr = Track().drive_to(5.0, 0.0)
+    for _ in range(3):                       # 변신 실패로 같은 자리에서 되풀이
+        tr.state("TAKING_OFF").wait(3.0).state("GROUND").wait(0.02)
+    tr.drive_to(9.0, 0.0)
+    run = tr.run(energy_set="t1", mode_switches=plan((5.0, 0.0), (7.0, 0.0)))
+    e, _ = ee.energy_for_run(run, config_dir=cfg)
+    assert e.executed.hops == [] and e.executed.unconfirmed_takeoffs == 3
+    assert e.flight_wh == 0.0
+    assert e.ground_wh == pytest.approx(G * 9.0)
+    assert any("확인되지" in n for n in e.executed.notes)
+
+
+def test_hop_counts_even_if_record_ends_before_flying(cfg):
+    """뛴 뒤 FLYING 을 못 받고 기록이 끝나도 (aborted) 비행은 한 것이다."""
+    tr = Track().drive_to(4.0, 0.0).state("TAKING_OFF").wait(10.0).jump_to(6.5, 0.0).wait(1.0)
+    run = tr.run(energy_set="t1", result="aborted", mode_switches=plan((4.0, 0.0), (6.5, 0.0)))
+    e, _ = ee.energy_for_run(run, config_dir=cfg)
+    assert len(e.executed.hops) == 1 and e.executed.hops[0].distance_m == pytest.approx(2.5)
+    assert e.flight_wh == pytest.approx(hop_wh(2.5))
+
+
+def test_takeoff_without_jump_at_end_of_record(cfg):
+    """이륙 대기 중에 기록이 끝났다 (timeout) — 뛰지 않았으므로 비행 에너지 0."""
+    tr = Track().drive_to(4.0, 0.0).state("TAKING_OFF").wait(5.0)
+    e, _ = ee.energy_for_run(tr.run(energy_set="t1", result="timeout"), config_dir=cfg)
+    assert e.executed.hops == [] and e.flight_wh == 0.0
+    assert e.executed.unconfirmed_takeoffs == 1
+
+
+def test_jump_straddling_ground_timestamp(cfg):
+    """뛴 걸음이 GROUND 시각을 걸쳐 기록돼도 찾는다 (토픽 수신 순서가 밀렸을 때)."""
+    tr = Track().drive_to(4.0, 0.0).state("TAKING_OFF").wait(10.0)
+    t_ground = tr.t + 0.05
+    tr.jump_to(6.0, 0.0).drive_to(9.0, 0.0)
+    tr.timeline += [[t_ground, "FLYING"], [t_ground, "GROUND"]]
+    e, _ = ee.energy_for_run(tr.run(energy_set="t1", mode_switches=plan((4, 0), (6, 0))),
+                             config_dir=cfg)
+    assert len(e.executed.hops) == 1 and e.executed.hops[0].method == "jump"
+    assert e.executed.ground_m == pytest.approx(7.0)
+
+
+def test_two_hops_each_with_its_own_altitude(cfg):
+    tr = Track().drive_to(4.0, 0.0)
+    t1 = tr.t + 0.06
+    tr.fly_hop(6.0, 0.0).drive_to(10.0, 0.0)
+    t2 = tr.t + 0.06
+    tr.fly_hop(13.0, 0.0).drive_to(15.0, 0.0)
+    run = tr.run(energy_set="t1", takeoff_plans=[
+        {"t": round(t1, 6),
+         "switches": plan((4, 0), (6, 0), alt=0.8) + plan((10, 0), (13, 0), 1.2, 1)},
+        {"t": round(t2, 6), "switches": plan((10, 0), (13, 0), alt=1.2)},
+    ])
+    e, _ = ee.energy_for_run(run, config_dir=cfg)
+    assert [h.distance_m for h in e.executed.hops] == pytest.approx([2.0, 3.0])
+    assert [h.altitude_m for h in e.executed.hops] == [0.8, 1.2]
+    assert e.flight_wh == pytest.approx(hop_wh(2.0, 0.8) + hop_wh(3.0, 1.2))
+    assert e.executed.ground_m == pytest.approx(4.0 + 4.0 + 2.0)
+
+
+def test_altitude_falls_back_to_last_plan_with_a_note(cfg):
+    """takeoff_plans 가 없는 옛 기록 — 마지막 계획의 고도를 쓰되 그렇다고 남긴다."""
+    tr = Track().drive_to(9.0, 0.0).fly_hop(11.0, 0.0).drive_to(19.0, 0.0)
+    run = tr.run(energy_set="t1", mode_switches=plan((18.8, 0.0), (19.0, 0.0), alt=0.8))
+    e, _ = ee.energy_for_run(run, config_dir=cfg)
+    hop = e.executed.hops[0]
+    assert (hop.altitude_m, hop.altitude_from) == (0.8, "last_plan")
+    assert e.flight_wh == pytest.approx(hop_wh(2.0))
+    assert any("마지막으로 받은 계획" in n and "떨어져" in n for n in e.executed.notes)
+
+
+def test_hop_without_any_plan_leaves_flight_unknown(cfg):
+    """고도를 알 수 없으면 비행·합은 모름으로 둔다 (고도 항을 0 으로 넣지 않는다)."""
+    tr = Track().drive_to(9.0, 0.0).fly_hop(11.0, 0.0).drive_to(19.0, 0.0)
+    e, why = ee.energy_for_run(tr.run(energy_set="t1"), config_dir=cfg)
+    assert e is not None, why
+    assert len(e.executed.hops) == 1 and e.executed.hops[0].altitude_m is None
+    assert e.flight_wh is None and e.total_wh is None
+    assert e.ground_wh == pytest.approx(G * 17.0)          # 9 m + 8 m — 지상 칸은 그대로 안다
+    assert "?" in ee.describe(e)
+
+    row = trial_summary.summarize(tr.run(energy_set="estimated_v1"), "proposed", 1)
+    assert row["flight_energy_wh"] == trial_summary.UNKNOWN
+    assert row["total_energy_wh"] == trial_summary.UNKNOWN
+    assert row["ground_energy_wh"] == pytest.approx(0.03056 * 17.0, abs=1e-3)
+
+
+def test_animate_backend_flight_uses_window_displacement(cfg):
+    """animate 백엔드(조금씩 옮김): 뛴 걸음이 없어도 FLYING 까지 갔으면 비행이다."""
+    tr = Track().drive_to(4.0, 0.0).state("TAKING_OFF").wait(5.0)
+    tr.drive_to(5.0, 0.0, v=0.5)
+    tr._put(0.35, 5.175, 0.0)                # 기록이 0.35 s 밀려 생긴 큰 걸음 하나
+    tr.drive_to(6.0, 0.0, v=0.5).wait(4.0).state("FLYING").wait(0.02).state("GROUND")
+    tr.drive_to(9.0, 0.0)
+    run = tr.run(energy_set="t1", mode_switches=plan((4.0, 0.0), (6.0, 0.0)))
+    e, _ = ee.energy_for_run(run, config_dir=cfg)
+    assert len(e.executed.hops) == 1
+    hop = e.executed.hops[0]
+    assert hop.method == "window" and hop.distance_m == pytest.approx(2.0)
+    assert e.executed.ground_m == pytest.approx(7.0)
+    assert e.flight_wh == pytest.approx(hop_wh(2.0))
+    assert any("순변위" in n for n in e.executed.notes)
+
+
+def test_no_timeline_or_no_odom_is_unknown(cfg):
+    run = Track().drive_to(5.0, 0.0).run(energy_set="t1")
+    run["mode_timeline"] = []
+    e, why = ee.energy_for_run(run, config_dir=cfg)
+    assert e is None and "mode_timeline" in why
+    del run["mode_timeline"]
+    assert ee.energy_for_run(run, config_dir=cfg)[0] is None
+    e, why = ee.energy_for_run({"energy_set": "t1", "mode_timeline": [[0, "GROUND"]], "odom": []},
+                               config_dir=cfg)
+    assert e is None and "odom" in why
+
+
+def test_malformed_record_does_not_crash(cfg):
+    run = {"energy_set": "t1", "mode_timeline": [[0.0, "GROUND"]], "odom": [[0.0, 1.0], [1.0]]}
+    e, why = ee.energy_for_run(run, config_dir=cfg)
+    assert e is None and "형식" in why
+
+
+# ---------------------------------------------------------------------------
+# 요약 CSV
+# ---------------------------------------------------------------------------
+def test_summary_columns_match_logging_config():
+    """열 이름과 순서는 logging_config.yaml 이 정한다 — 바뀌면 안 된다."""
+    schema = yaml.safe_load((PKG / "config" / "logging_config.yaml").read_text())
+    want = schema["logging"]["ros__parameters"]["csv_schemas"]["trial_summary"]
+    assert trial_summary.FIELDS == want
+
+
+def test_record_appends_rows_with_energy(tmp_path):
+    out = tmp_path / "sub" / "trial_summary.csv"
+    tr = Track(1.0, 3.0).drive_to(9.0, 3.0).fly_hop(11.0, 3.0).drive_to(19.0, 3.0)
+    run = tr.run(energy_set="estimated_v1", mode_switches=plan((9.0, 3.0), (11.0, 3.0)))
+    first = trial_summary.record(run, out, "proposed")
+    second = trial_summary.record(Track().drive_to(3.0, 0.0).run(), out, "smac2d")
+    assert (first["trial_id"], second["trial_id"]) == (1, 2)
+
+    with open(out, newline="") as f:
+        reader = csv.DictReader(f)
+        assert reader.fieldnames == trial_summary.FIELDS
+        rows = list(reader)
+    v1 = ee.load_coefficients("estimated_v1")
+    assert float(rows[0]["ground_energy_wh"]) == pytest.approx(v1.ground_wh_per_m * 16.0, abs=1e-3)
+    assert float(rows[0]["flight_energy_wh"]) == pytest.approx(v1.hop_energy(2.0, 0.8), abs=1e-3)
+    assert float(rows[0]["total_energy_wh"]) == pytest.approx(
+        float(rows[0]["ground_energy_wh"]) + float(rows[0]["flight_energy_wh"]), abs=2e-3)
+    assert rows[0]["num_switches"] == "1" and rows[0]["total_distance_m"] == "18.0"
+    # 세트 이름이 없는 기록: 에너지 세 칸만 빈다
+    assert (rows[1]["total_energy_wh"], rows[1]["ground_energy_wh"],
+            rows[1]["flight_energy_wh"]) == ("", "", "")
+    assert rows[1]["planner"] == "smac2d" and rows[1]["total_distance_m"] == "3.0"
+
+
+# ---------------------------------------------------------------------------
+# 저장소의 Gazebo 기록 (2026-11-29, energy_set 이 없는 옛 형식)
+# ---------------------------------------------------------------------------
+def _recorded(name: str) -> dict:
+    path = RESULTS / name
+    if not path.is_file():
+        pytest.skip(f"{name} 이 없다")
+    return json.loads(path.read_text())
+
+
+def test_recorded_blocked_run_is_close_to_planned_estimate():
+    """scn_blocked · v1: 플래너의 첫 계획값은 4.17 Wh 였다."""
+    e, why = ee.energy_for_run(_recorded("sim_scn_blocked_estimated_v1.json"),
+                               fallback_set="estimated_v1")
+    assert e is not None, why
+    assert len(e.executed.hops) == 1
+    hop = e.executed.hops[0]
+    assert hop.method == "jump" and hop.distance_m == pytest.approx(1.915, abs=0.01)
+    assert hop.start == pytest.approx((9.01, 2.90), abs=0.02)     # 실제로 넘은 바리케이드 앞
+    assert hop.altitude_m == 0.8
+    assert e.total_wh == pytest.approx(4.17, abs=0.10)
+    assert e.total_wh == pytest.approx(e.ground_wh + e.flight_wh)
+
+
+def test_recorded_short_detour_run_has_no_flight_energy():
+    """scn_short_detour · v1: 스쳐 간 비행 계획이 기록에 남아 있지만 이륙은 없었다 (0.57 Wh)."""
+    run = _recorded("sim_scn_short_detour_estimated_v1.json")
+    assert run["mode_switches"], "이 기록에는 실행되지 않은 비행 계획이 남아 있어야 한다"
+    e, why = ee.energy_for_run(run, fallback_set="estimated_v1")
+    assert e is not None, why
+    assert e.executed.hops == [] and e.flight_wh == 0.0
+    assert e.total_wh == pytest.approx(0.57, abs=0.03)
+
+    row = trial_summary.summarize(run, "proposed", 27, energy_set="estimated_v1")
+    assert row["num_switches"] == 0 and row["flight_energy_wh"] == 0.0     # 예전에는 2.62
+    assert row["total_energy_wh"] == row["ground_energy_wh"] == pytest.approx(0.559, abs=1e-3)
+
+
+# ---------------------------------------------------------------------------
+# 플래너 이름 · record_run 의 인자
+# ---------------------------------------------------------------------------
+PLANNER_NAMES = ["proposed", "rover_only", "drone_only", "shortest_hybrid", "smac2d"]
+
+
+@pytest.mark.parametrize("name", PLANNER_NAMES)
+def test_planner_name_is_accepted_and_written(name, tmp_path, monkeypatch):
+    """요약의 planner 열에 여섯 이름이 모두 들어간다 (trial_summary --planner)."""
+    assert name in trial_summary.PLANNERS
+    src = tmp_path / "run.json"
+    src.write_text(json.dumps(Track().drive_to(4.0, 0.0).run(energy_set="estimated_v1")))
+    out = tmp_path / "s.csv"
+    monkeypatch.setattr(sys, "argv", ["trial_summary.py", str(src), "--out", str(out),
+                                      "--planner", name])
+    trial_summary.main()
+    with open(out, newline="") as f:
+        (row,) = list(csv.DictReader(f))
+    # 어느 방식이든 에너지는 그 실행의 세트(여기서는 estimated_v1)로 매긴다
+    assert row["planner"] == name
+    assert float(row["total_energy_wh"]) == pytest.approx(0.03056 * 4.0, abs=1e-3)
+
+
+def test_unknown_planner_name_is_rejected(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["trial_summary.py", "x.json", "--planner", "astar"])
+    with pytest.raises(SystemExit):
+        trial_summary.main()
+
+
+def test_record_run_arguments():
+    """record_run 이 --energy 와 여섯 플래너 이름을 받는다 (ROS 가 있는 곳에서만 돈다)."""
+    pytest.importorskip("rclpy")
+    import subprocess
+    r = subprocess.run([sys.executable, str(PKG / "drobot_experiments" / "record_run.py"),
+                        "--help"], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert "--energy" in r.stdout
+    for name in PLANNER_NAMES:
+        assert name in r.stdout
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q"]))
