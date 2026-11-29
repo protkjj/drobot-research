@@ -647,6 +647,24 @@ TEST_F(ClearanceTest, CellsTooCloseToObstacleAreNotDrivableOrLandable)
   EXPECT_TRUE(spec.landingOk(kWallX + 6, kMidY));
 }
 
+TEST_F(ClearanceTest, LandingNeedsMoreRoomThanDriving)
+{
+  // 2026-11-29 hard_corridor: 중심 0.30 m 만 떨어진 구석에 내려앉아 움직이지 못했다.
+  // 착륙은 0.45 m — 주행은 그대로 0.30 m.
+  ProblemSpec::Params p;
+  p.flight_clearance = 0.8;
+  p.ceiling_height = 2.5;
+  p.modal = Modal::Hybrid;
+  p.min_ground_clearance = 0.30;
+  p.min_landing_clearance = 0.45;
+  p.clearance_range = 1.0;
+  const ProblemSpec spec(costmap_.get(), terrain_, &model_, p);
+  EXPECT_TRUE(spec.groundOk(kWallX + 7, kMidY)) << "0.35 m 는 주행 가능";
+  EXPECT_FALSE(spec.landingOk(kWallX + 7, kMidY)) << "0.35 m 에는 내려앉지 않는다";
+  EXPECT_FALSE(spec.landingOk(kWallX + 8, kMidY)) << "0.40 m 도 아직";
+  EXPECT_TRUE(spec.landingOk(kWallX + 10, kMidY)) << "0.50 m 는 착륙 가능";
+}
+
 TEST_F(ClearanceTest, ClimbModalKeepsNoClearanceFromClimbableObstacle)
 {
   // 밟고넘기에서 0.60 m 벽은 올라탈 곳이다. 앞에서 막으면 밟고넘기가 성립하지 않는다.

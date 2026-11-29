@@ -285,6 +285,10 @@ public:
     /// 그래서 밟고넘기에서는 0.7 m 이하 장애물이 장애물이 아니다 — 다가가 올라탄다.
     /// 우회·하이브리드에서는 상자(fly_over)도 장애물이라 그 옆을 여유 있게 돈다.
     double min_ground_clearance = 0.0;   ///< m — 장애물까지 이보다 가까우면 주행·착륙 불가
+    /// 착륙점만 더 넓게 (m). 0 이면 min_ground_clearance 와 같다. 2026-11-29 hard_corridor:
+    /// 중심 0.30 m 만 떨어진 벽·상자 구석에 내려앉아 앞(상자)·뒤(벽)·제자리 회전이 모두
+    /// 충돌로 거부되고 목표를 포기했다. 제자리 회전 반경(외접 0.30) + 여유로 잡는다.
+    double min_landing_clearance = 0.0;
     double clearance_weight = 0.0;       ///< 장애물 바로 옆(min 거리)에서 1 m 당 더하는 비용
     double clearance_decay = 2.0;        ///< 1/m — 비용 = weight·exp(-decay·(거리 - min))
     double clearance_range = 1.0;        ///< m — 이보다 멀면 비용 0

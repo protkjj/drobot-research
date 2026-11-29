@@ -214,6 +214,12 @@ bool ProblemSpec::nearestGroundCell(
 bool ProblemSpec::landingOk(unsigned int mx, unsigned int my) const
 {
   if (!groundOk(mx, my)) {return false;}
+  // 착륙점은 내려앉은 뒤 돌거나 움직일 수 있을 만큼 떨어져야 한다 (min_landing_clearance)
+  if (params_.min_landing_clearance > 0.0 && !clearance_.empty() &&
+    clearance(mx, my) < params_.min_landing_clearance - 1e-6)
+  {
+    return false;
+  }
   // 주행은 미관측을 평지로 보고 들어가 본다 (가 보면 보인다).
   // 착륙은 다르다 — 카메라가 못 본 장애물 윗면도 '평지'로 보이므로
   // 거기 내려앉으면 장애물 속에 박힌다. 2026-10-02 시뮬에서 실제로 그랬다.
