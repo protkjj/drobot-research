@@ -149,7 +149,7 @@ class GzMulticopterBackend(Backend):
     """
 
     name = "gz_multicopter"
-    physical = True        # 자세를 실제로 날아서 바꾼다 — 착륙 뒤 위치추정 재설정이 필요 없다
+    physical = True        # 자세를 실제로 날아서 바꾼다 (운동학 재생과 구분하는 표시)
 
     def __init__(self, get_state, send, set_enable, now, wall_sleep,
                  rate_hz: float = 50.0, gains: Gains | None = None,

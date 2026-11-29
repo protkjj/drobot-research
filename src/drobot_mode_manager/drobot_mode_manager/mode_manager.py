@@ -65,7 +65,8 @@ from drobot_msgs.msg import ModeSwitchPlan
 
 from drobot_mode_manager.backends import cli_sender, make_backend
 from drobot_mode_manager.flight_controller import Command, State
-from drobot_mode_manager.flight_profile import FlightSegment, Pose, air_route_from_path
+from drobot_mode_manager.flight_profile import (
+    FlightSegment, Pose, air_route_from_path, landing_reset_pose)
 from drobot_mode_manager.flight_sequence import TakeoffAttempts, run_segment
 from drobot_mode_manager.switch_tracker import GROUND, STOPPING, SwitchPoint, SwitchTracker
 
@@ -153,6 +154,10 @@ class ModeManager(Node):
         # 빌드 매니페스트의 C 완료 기준 "SLAM 재개" 에 해당한다.
         self.reset_loc = bool(p("reset_localization_after_flight", True).value)
         self.ekf_srv = p("ekf_set_pose_service", "/set_pose").value
+        # 재설정은 계획 착륙점이 아니라 그때 /odom 측정 자세로 (landing_reset_pose 주석).
+        # 측정이 계획 착륙점에서 이보다 멀면(실기체 바퀴 odom 등) 계획값을 쓴다.
+        self.reset_meas_dist = float(p("reset_from_odom_max_dist", 0.5).value)
+        self.odom_meas = None          # (x, y, yaw, 시각) — /odom 원본 측정
         # 비행 중 SLAM 정지 — 인터페이스 규약 ① 의 "비행 중 정지, 착륙 후 재보정"
         self.pause_slam = bool(p("pause_slam_during_flight", True).value)
         self.slam_srv = p("slam_pause_service",
@@ -456,6 +461,8 @@ class ModeManager(Node):
         self.yaw = math.atan2(2 * (q.w * q.z + q.x * q.y),
                               1 - 2 * (q.y ** 2 + q.z ** 2))
         self.latest_state = self._odom_state(msg)
+        p0 = msg.pose.pose.position
+        self.odom_meas = (p0.x, p0.y, self.yaw, self._now())
 
         # 비행 중에는 전환 판정을 멈춘다. 백엔드가 자세를 쓰고 있어서
         # 위치가 계속 바뀌고, 그걸 '도달' 로 잘못 읽으면 안 된다.
@@ -726,12 +733,19 @@ class ModeManager(Node):
         #   1) EKF 를 착륙 지점으로 다시 맞춘다 (odom->base_footprint)
         #   2) 그다음 SLAM 을 재개한다 — 고쳐진 자세에서 다시 매칭하게
         # 반대로 하면 SLAM 이 옛 자세 기준으로 스캔을 받아 더 틀어진다.
-        if self.reset_loc and getattr(self.be, "physical", False):
-            # 실제로 날아왔다 — EKF 는 /odom 을 따라 이미 맞다. 계획 착륙점으로 다시 맞추면
-            # 착지 오차만큼 오히려 틀어진다.
-            self.get_logger().info("  물리 비행 — 위치추정 재설정을 건너뛴다")
-        elif self.reset_loc:
-            self._reset_localization(seg.x1, seg.y1, seg.final_yaw)
+        # 물리 비행(gz_multicopter)도 같은 길이다 — 측정 자세가 곧 실제로 날아온 자리라
+        # 재설정해도 그대로다. 운동학 재생(sim)·실기체는 landing_reset_pose 가 고른다.
+        if self.reset_loc:
+            meas = None
+            if self.odom_meas is not None and self._now() - self.odom_meas[3] <= 0.5:
+                meas = self.odom_meas[:3]
+            rx, ry, ryaw, src = landing_reset_pose(
+                (seg.x1, seg.y1), seg.final_yaw, meas, self.reset_meas_dist)
+            dyaw = math.atan2(math.sin(ryaw - seg.final_yaw), math.cos(ryaw - seg.final_yaw))
+            self.get_logger().info(
+                f"  위치추정 재설정 자세: {src} ({rx:.2f}, {ry:.2f}, {math.degrees(ryaw):.1f}°) "
+                f"· 계획 방향과 {math.degrees(dyaw):+.1f}°")
+            self._reset_localization(rx, ry, ryaw)
         if self.pause_slam:
             self._set_slam_paused(False)
 

@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from drobot_mode_manager.backends import (        # noqa: E402
     GazeboBackend, NullBackend, Px4Backend, cli_sender, make_backend)
 from drobot_mode_manager.flight_profile import (  # noqa: E402
-    FlightSegment, air_route_from_path, pose_at, sample)
+    FlightSegment, air_route_from_path, landing_reset_pose, pose_at, sample)
 
 # base_map_h0.5 의 실제 계획과 같은 구간
 SEG = FlightSegment(x0=1.53, y0=1.62, x1=1.33, y1=4.53, altitude=0.8,
@@ -245,3 +245,27 @@ def test_no_air_run_falls_back_to_straight():
     # 다른 비행 구간밖에 없으면 쓰지 않는다
     other = [(10.0, 1.0, 0.0), (10.0, 1.0, 1.5), (12.0, 1.0, 1.5), (12.0, 1.0, 0.0)]
     assert air_route_from_path(other, (4.0, 8.0), (6.5, 9.0)) == ((), None)
+
+
+# ---- 착륙 뒤 위치추정 재설정 자세 ------------------------------------------------
+def test_reset_uses_measured_pose_near_landing():
+    """2026-11-29 hard_corridor: 변신하며 42.5° → 36.2° 로 돌았는데 계획 43° 로 덮어써
+    카메라가 벽을 6° 돌려 찍었다. 측정이 착륙점 근처면 측정을 쓴다."""
+    x, y, yaw, src = landing_reset_pose(
+        (20.53, 6.43), math.radians(43.0), (20.55, 6.41, math.radians(36.2)))
+    assert src == "측정"
+    assert math.isclose(math.degrees(yaw), 36.2, abs_tol=1e-9)
+    assert (x, y) == (20.55, 6.41)
+
+
+def test_reset_falls_back_to_plan_when_odom_stayed_behind():
+    """실기체 바퀴 odom 은 비행을 몰라 이륙점에 남는다 — 그때는 계획값."""
+    x, y, yaw, src = landing_reset_pose(
+        (20.53, 6.43), math.radians(43.0), (17.78, 5.75, math.radians(2.5)))
+    assert src == "계획"
+    assert (x, y) == (20.53, 6.43)
+    assert math.isclose(yaw, math.radians(43.0))
+
+
+def test_reset_falls_back_to_plan_without_measurement():
+    assert landing_reset_pose((1.0, 2.0), 0.5, None)[3] == "계획"
