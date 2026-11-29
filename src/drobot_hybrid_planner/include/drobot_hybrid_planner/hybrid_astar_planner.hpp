@@ -200,6 +200,7 @@ private:
   nav2_costmap_2d::Costmap2D * costmap_ = nullptr;
   std::string name_;
   std::string modal_name_ = "hybrid";   ///< 로그 표시용
+  std::string objective_name_ = "energy";   ///< 탐색 목적 (energy_model.hpp 의 Objective)
   std::string global_frame_;
   rclcpp::Logger logger_{rclcpp::get_logger("HybridAStarPlanner")};
 

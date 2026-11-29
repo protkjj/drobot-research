@@ -1,0 +1,4 @@
+world,planner,energy,repeat,attempts,result,success,duration_s,distance_m,takeoffs,total_energy_wh,ground_energy_wh,flight_energy_wh,planner_time_s,json
+scn_blocked,rover_only,estimated_v1,1,1,aborted,False,29.88,1.12,0,0.034,0.034,0.0,,scn_blocked__rover_only__estimated_v1__r01_a1.json
+scn_blocked,drone_only,estimated_v1,1,1,succeeded,True,54.34,18.063,1,12.883,0.001,12.882,0.556,scn_blocked__drone_only__estimated_v1__r01_a1.json
+scn_blocked,shortest_hybrid,estimated_v1,1,1,succeeded,True,69.18,17.934,1,4.203,0.489,3.713,0.62,scn_blocked__shortest_hybrid__estimated_v1__r01_a1.json

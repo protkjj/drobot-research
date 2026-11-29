@@ -32,3 +32,6 @@ mode_manager.log
 tmp.json
 /sim_*.json
 dumps/
+
+# 반복 실행(tools/run_batch.py)의 시도별 로그 — 크고, 돌린 쪽의 경로가 들어 있다
+benchmark/results/batch/*/logs/

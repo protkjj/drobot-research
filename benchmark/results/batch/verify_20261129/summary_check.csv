@@ -1,0 +1,2 @@
+trial_id,world,planner,total_energy_wh,total_time_s,total_distance_m,num_switches,success,flight_energy_wh,ground_energy_wh,planner_time_s
+1,scn_loop,proposed,2.725,35.88,4.984,1,True,2.645,0.08,2.079

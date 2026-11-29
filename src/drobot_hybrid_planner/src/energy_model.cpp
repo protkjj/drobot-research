@@ -179,6 +179,7 @@ CostAccumulator EnergyModel::airMoveHorizontal(double dist, double clearance) co
 CostAccumulator EnergyModel::airMoveVertical(double dz) const
 {
   CostAccumulator a;
+  a.dist_vert = std::fabs(dz);
   if (dz >= 0.0) {
     a.e_air_vert = climb_wh_per_m_ * dz;
     a.time_s = dz / climb_speed_;
@@ -197,6 +198,7 @@ CostAccumulator EnergyModel::takeoff(double altitude) const
   a.e_switch = takeoff_wh_ + wh_per_altitude_m_ * altitude;
   a.time_s = takeoff_s_;
   a.n_takeoff = 1;
+  a.dist_vert = altitude;
   return a;
 }
 
@@ -208,6 +210,7 @@ CostAccumulator EnergyModel::landing(double altitude) const
   a.e_switch = landing_wh_ + extra;
   a.time_s = landing_s_;
   a.n_landing = 1;
+  a.dist_vert = altitude;
   return a;
 }
 
@@ -228,6 +231,17 @@ double EnergyModel::cost(const CostAccumulator & acc) const
   //   제어 복잡도. Wh 로 환산되지 않으므로 횟수 페널티로 둔다.
   //   nSwitches() 는 이륙과 착륙을 각각 세므로 비행 한 구간이면 2·wS 다.
   //
+  if (objective_ == Objective::Distance) {
+    // 거리 목적 (Objective 주석) — 비교 대상 '최단거리 하이브리드'. 여유 페널티는 더하지 않는다.
+    // 동률 깨기: 비행 1 m 에 1 mm, 전환 1 회에 1 mm 를 더한다. 길이가 같은 경로들 가운데
+    // 덜 날고 덜 전환하는 것을 고르게 할 뿐이다 — 5 m 를 날아도 5 mm 라 격자 한 칸(5 cm)에
+    // 못 미쳐, 길이가 실제로 다른 경로 사이의 선택은 바꾸지 않는다.
+    constexpr double kAirTieBreakPerM = 1e-3;
+    constexpr double kSwitchTieBreakM = 1e-3;
+    return acc.dist_ground + acc.dist_air + acc.dist_vert +
+           kAirTieBreakPerM * acc.dist_air +
+           kSwitchTieBreakM * static_cast<double>(acc.nSwitches());
+  }
   // 여유 페널티는 이미 비용 단위라 그대로 더한다 (ProblemSpec::clearancePenaltyPerMeter).
   // 에너지가 아니므로 E 항 안에 넣지 않는다 — 꺼져 있으면(기본) 0 이다.
   return w_energy_ * (acc.eMotion() + acc.e_switch) / eRef() +

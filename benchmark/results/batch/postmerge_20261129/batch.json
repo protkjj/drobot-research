@@ -1,0 +1,29 @@
+{
+  "started": "2026-11-29T19:37:04",
+  "finished": "2026-11-29T19:40:08",
+  "worlds": [
+    "scn_blocked"
+  ],
+  "planners": [
+    "proposed",
+    "drone_only"
+  ],
+  "energy": [
+    "estimated_v1"
+  ],
+  "repeats": 1,
+  "retries": 2,
+  "launch_args": "use_prior_map:=true slam:=false",
+  "summary": "none",
+  "run_timeout_s": 330.0,
+  "attempt_timeout_s": 750.0,
+  "runs_planned": 2,
+  "resumed_with_done": 0,
+  "git_commit": "521299f817874029a9ad6849e0799ae7dd77b4dc",
+  "git_modified_tracked_files": 0,
+  "runs_done": 2,
+  "failed_attempts": 0,
+  "runs_retried": 0,
+  "runs_not_started": 0,
+  "interrupted": false
+}

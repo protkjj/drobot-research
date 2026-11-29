@@ -26,6 +26,7 @@
 #define DROBOT_HYBRID_PLANNER__ENERGY_MODEL_HPP_
 
 #include <cmath>
+#include <cstdint>
 #include <string>
 
 #include <rclcpp/rclcpp.hpp>
@@ -51,6 +52,7 @@ struct CostAccumulator
 
   double dist_ground = 0.0;   ///< 지상 주행 거리 (m)
   double dist_air = 0.0;      ///< 비행 거리 (m, 수평 성분)
+  double dist_vert = 0.0;     ///< 이착륙·고도 변경으로 오르내린 거리 (m)
   int n_takeoff = 0;
   int n_landing = 0;
 
@@ -76,6 +78,7 @@ struct CostAccumulator
     r.time_s = time_s + o.time_s;
     r.dist_ground = dist_ground + o.dist_ground;
     r.dist_air = dist_air + o.dist_air;
+    r.dist_vert = dist_vert + o.dist_vert;
     r.n_takeoff = n_takeoff + o.n_takeoff;
     r.n_landing = n_landing + o.n_landing;
     r.clearance_penalty = clearance_penalty + o.clearance_penalty;
@@ -89,6 +92,34 @@ struct CostAccumulator
   }
 };
 
+
+/// 탐색이 줄이는 값 — EnergyModel::cost() 가 무엇을 돌려주는가.
+///
+///   Energy    C = wE·E/E_ref + wS·n_switch + wT·T/T_ref     제안 방식 (기본)
+///   Distance  C = 이동 거리 (m): 지상 + 비행 수평 + 이착륙으로 오르내린 수직 거리
+///
+/// 거리 목적은 비교 대상 '최단거리 하이브리드' 다 — 같은 탐색·같은 지도에서 비용만 바꾼다.
+/// 어느 목적이든 CostAccumulator 에는 에너지·시간이 그대로 쌓이므로, 고른 경로의 E·T 는
+/// 같은 에너지 세트의 값으로 보고된다 (거리로 고르고 에너지로 잰다).
+///
+/// 거리 목적에는 여유 페널티(clearance_penalty)를 더하지 않는다. 그 항은 주행에만 붙어서,
+/// 더하면 '벽 옆을 달리느니 난다' 가 되어 비교 대상이 필요 이상으로 난다 — 2026-11-29 단독
+/// 실행에서 1.85 m 면 넘는 상자를 4.85 m 날았다. 최소 여유(주행·이착륙 금지 거리)는
+/// 제약이라 그대로 걸린다.
+/// 길이가 같으면 덜 나는 쪽, 전환이 적은 쪽을 고른다 (cost() 의 동률 깨기) — 가장 짧은 경로들
+/// 가운데 에너지가 가장 적은 것을 비교 대상에 준다.
+///
+/// 수직 거리를 세는 이유: 빼면 이착륙이 공짜라 5 cm 만 짧아져도 난다. 같은 단독 실행에서
+/// 그 정의는 장애물 없는 맵에서도 두 번 이착륙했다 — 비교 대상으로 세우기엔 약하다.
+///
+/// 주의 — 탐색은 8 방향 격자 위에서 최적이다. 비스듬한 우회는 격자에서 최대 8 % 길게
+/// 재어지므로, 우회와 넘어가기의 길이 차이가 그 안쪽인 맵에서는 스무딩하면 더 짧았을
+/// 우회 대신 넘어가기를 고를 수 있다 (tools/planner_methods.sh 가 그런 맵을 표시한다).
+enum class Objective : uint8_t
+{
+  Energy = 0,
+  Distance = 1,
+};
 
 /// energy_params.yaml 을 담고 비용을 계산한다.
 class EnergyModel
@@ -157,6 +188,11 @@ public:
   // ---- 최종 비용 -----------------------------------------------------
   double cost(const CostAccumulator & acc) const;
 
+  /// cost() 가 돌려줄 값을 바꾼다 (Objective 주석). 기본은 Energy.
+  /// 에너지 파라미터가 아니라 '방식' 선택이라 configure 가 아닌 플래너가 정한다.
+  void setObjective(Objective objective) {objective_ = objective;}
+  Objective objective() const {return objective_;}
+
   // ---- 제약 ----------------------------------------------------------
   /// 천장 제약으로부터 허용되는 최대 비행 고도.
   ///   z + robot_height + ceiling_margin <= ceiling_height
@@ -179,6 +215,8 @@ public:
   double roverClimbMaxH() const {return rover_climb_max_h_;}
 
 private:
+  Objective objective_ = Objective::Energy;
+
   // 정규화 가중치
   double w_energy_ = 0.5;
   double w_switch_ = 0.2;

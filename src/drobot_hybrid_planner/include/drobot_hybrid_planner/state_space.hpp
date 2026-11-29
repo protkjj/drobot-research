@@ -226,19 +226,26 @@ private:
 
 /// 이동 방식(modal) — 장애물을 만났을 때 '어떻게 넘어가느냐'로 나뉜다.
 ///
-///   modal          우회   밟고넘기   비행
+///   modal          주행   밟고넘기   비행
 ///   ------------------------------------
 ///   RoverDetour     O       X        X    장애물을 피해 돌아간다
 ///   RoverClimb      O       O        X    낮은 장애물은 타고 넘는다
 ///   Hybrid          O       X        O    드론으로 전환해 날아 넘는다
+///   DroneOnly       X       X        O    바퀴로 움직이지 않는다 — 뜨고, 날고, 내릴 뿐이다
 ///
-/// 셋이 같은 비용 함수를 쓰므로 결과를 직접 비교할 수 있다.
+/// 넷이 같은 비용 함수를 쓰므로 결과를 직접 비교할 수 있다.
 /// 밟고넘기는 climb_mode.max_height (기본 0.7m) 이하 장애물만 가능하다.
+///
+/// DroneOnly 는 비교 대상 '드론 only' 다 (2026-11-29). 지상 상태에서 갈 수 있는 곳이
+/// 이륙뿐이라 출발 칸에서 뜨고 목표 칸에 내린다. 착륙은 어디서나 되지만 내려서 할 수 있는
+/// 일이 다시 뜨는 것뿐이라, 비행 한 구간 거리 제약(max_flight_distance)이 걸려 있을 때만
+/// 중간 착륙이 생긴다 — 제약을 풀면(0) 한 번에 난다.
 enum class Modal : uint8_t
 {
   RoverDetour = 0,
   RoverClimb = 1,
   Hybrid = 2,
+  DroneOnly = 3,
 };
 
 /// 한 번의 경로계획 문제를 정의하는 모든 것.
@@ -354,7 +361,12 @@ public:
 
   // ---- modal 별 능력 --------------------------------------------------
   /// 드론으로 전환해 날 수 있는가
-  bool allowFly() const {return params_.modal == Modal::Hybrid;}
+  bool allowFly() const
+  {
+    return params_.modal == Modal::Hybrid || params_.modal == Modal::DroneOnly;
+  }
+  /// 바퀴로 이동할 수 있는가 (DroneOnly 만 못 한다)
+  bool allowDrive() const {return params_.modal != Modal::DroneOnly;}
   /// 장애물을 밟고 넘을 수 있는가
   bool allowClimb() const {return params_.modal == Modal::RoverClimb;}
   /// 로버가 올라설 수 있는 지형 높이의 상한 (m).

@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+"""그림 4 — 상황별 맵 여섯 개와 Gazebo 에서 실제로 간 궤적 (위에서 본 그림, 축 단위 m, 가로세로 같은 축척).
+
+    python3 benchmark/four_planner_lab/plot_scenario_maps.py
+    -> documents/reports/figures/fig_scenario_maps.{png,pdf}     여섯 맵을 한 장에
+       documents/reports/figures/fig_map_<맵>.{png,pdf}          맵마다 한 장
+
+맵     scenario_defs.py 의 정의 그대로 — 둘레 벽, 장애물(회색 농도와 숫자 = 높이), 출발, 목표.
+궤적   benchmark/results/sim_<맵>_estimated_v1.json 의 odom (제안 플래너, 맵마다 1회 실행).
+비행   mode_timeline 의 TAKING_OFF ~ GROUND 사이에서 odom 위치가 한 번에 뛰는 곳이다. 뛰기 직전 표본이 이륙점,
+       직후 표본이 착륙점이고 그 사이는 기록된 위치가 없어 점선으로 잇는다.
+       기록의 mode_switches 는 '마지막으로 받은 계획' 의 이착륙점이라 실제 비행과 다를 수 있어 쓰지 않는다
+       (scn_blocked 는 목표 바로 앞의 0.2 m 짜리 계획이, scn_short_detour · scn_tall 은 실행되지 않은 계획이 들어 있다).
+확대   궤적이 맵에 비해 아주 짧으면(scn_loop) 그 둘레를 키운 그림을 가장 큰 장애물 위에 같이 넣는다 (1 m 눈금자 포함).
+"""
+from __future__ import annotations
+
+import json
+import math
+
+import numpy as np
+
+import fig_common as fc
+from fig_common import C_AIR, C_GROUND, INK, INK2, plt
+
+from matplotlib import patheffects  # noqa: E402
+from matplotlib.lines import Line2D  # noqa: E402
+from matplotlib.patches import Patch, Rectangle  # noqa: E402
+from matplotlib.ticker import MultipleLocator  # noqa: E402
+
+from scenario_defs import FIRST_SET, SCENARIOS, WALL_H, WALL_T, wall_boxes  # noqa: E402
+
+SET = 'estimated_v1'
+ORDER = ('scn_open', 'scn_short_detour', 'scn_blocked', 'scn_mixed', 'scn_tall', 'scn_loop')   # 그림에 놓는 순서
+PAD = 0.45                # 방 둘레에 두는 여백 (m)
+JUMP_MIN = 0.5            # 이보다 크게 한 번에 뛰면 비행 (주행 표본 간격은 1 cm 안쪽)
+DASH = (0, (2.4, 1.5))
+ZOOM_IF, ZOOM_MAX = 0.4, 2.5   # 궤적의 가로 범위가 맵 너비의 이 비율보다 작으면 확대 그림을 넣는다 / 배율 상한
+ZOOM_LINK = '#c9c9c9'     # 확대 그림과 원래 자리를 잇는 선 (어두운 장애물 위에 긋는다)
+# 높이 등급별 회색 (낮음 -> 높음). 한 색상의 밝기 단계로 검사한 것: 단조, 단계 차 충분, 가장 밝은 것도 바탕과 2:1 이상
+HEIGHT_GRAYS = ('#b0b0b0', '#7d7d7d', '#3d3d3d')
+HEIGHTS = sorted({b[4] for n in FIRST_SET for b in SCENARIOS[n]['boxes']} | {WALL_H})
+assert len(HEIGHTS) == len(HEIGHT_GRAYS), f'높이 등급이 {len(HEIGHTS)}개다 — HEIGHT_GRAYS 를 맞출 것'
+GRAY = dict(zip(HEIGHTS, HEIGHT_GRAYS))
+LABEL_INK = dict(zip(HEIGHTS, (INK, 'white', 'white')))     # 채운 색 위에 놓는 글자 색
+
+
+def passage(size, box) -> float:
+    """상자와 맞은편 벽 사이에 남는 통로 폭 (m). 0 이면 방을 끝까지 가로막는다."""
+    _, _, y0, y1, _ = box
+    return round(max(y0 - WALL_T, (size[1] - WALL_T) - y1, 0.0), 6)
+
+
+def describe(name: str) -> str:
+    """패널 제목에 붙이는 영어 설명. 숫자는 scenario_defs.py 에서 계산한다."""
+    s = SCENARIOS[name]
+    b = s['boxes']
+    hh = [f'{x[4]:g} m' for x in b]
+    gap = [passage(s['size'], x) for x in b]
+    if name == 'scn_open':
+        assert not b
+        return 'open floor, no obstacle'
+    if name == 'scn_short_detour':
+        assert gap[0] > 0
+        return f'{hh[0]} box, {gap[0]:g} m side passage'
+    if name == 'scn_blocked':
+        assert gap[0] == 0
+        return f'{hh[0]} barricade, no passage'
+    if name == 'scn_mixed':
+        assert gap[0] > 0 and gap[1] == 0 and gap[2] > 0
+        return f'{hh[0]} hurdle, {hh[1]} barricade, {hh[2]} box'
+    if name == 'scn_tall':
+        assert gap[0] > 0
+        return f'{hh[0]} wall, {gap[0]:g} m side passage'
+    if name == 'scn_loop':
+        return f'corridor loop blocked by a {hh[1]} barricade'
+    raise KeyError(name)
+
+
+def flight_jumps(od: np.ndarray, timeline) -> list[int]:
+    """비행 구간마다 이륙 직전 표본의 번호 j — odom[j] 가 이륙점, odom[j + 1] 이 착륙점이다."""
+    step = np.hypot(np.diff(od[:, 1]), np.diff(od[:, 2]))
+    jumps = []
+    for i, (t0, state) in enumerate(timeline):
+        if state != 'TAKING_OFF':
+            continue
+        t1 = next((t for t, s in timeline[i + 1:] if s == 'GROUND'), od[-1, 0])
+        inside = np.nonzero((od[:-1, 0] >= t0) & (od[1:, 0] <= t1))[0]
+        jumps.append(int(inside[np.argmax(step[inside])]))
+    # 확인: 비행 구간의 점프만 크고, 그 밖의 걸음은 모두 작다
+    rest = np.delete(step, jumps)
+    assert all(step[j] > JUMP_MIN for j in jumps) and rest.max() < JUMP_MIN, (jumps, float(rest.max()))
+    return jumps
+
+
+def load_run(name: str) -> dict:
+    d = json.loads((fc.SIM_RESULTS / f'sim_{name}_{SET}.json').read_text())
+    assert d['world'] == name, (d['world'], name)
+    od = np.array(d['odom'], dtype=float)                   # t, x, y, yaw
+    jumps = flight_jumps(od, d['mode_timeline'])
+    hops = [float(math.dist(od[j, 1:3], od[j + 1, 1:3])) for j in jumps]
+    return dict(name=name, odom=od, jumps=jumps, hops=hops, result=d['result'], duration=d['duration_s'],
+                goal=tuple(d['goal']))
+
+
+def keepout_points(run: dict) -> np.ndarray:
+    """글자가 피해야 할 점: 궤적(비행 구간은 촘촘히 채움), 출발, 목표."""
+    s, od = SCENARIOS[run['name']], run['odom']
+    pts = [od[::5, 1:3], np.array([s['start'], s['goal']], dtype=float)]
+    pts += [np.linspace(od[j, 1:3], od[j + 1, 1:3], 40) for j in run['jumps']]
+    return np.vstack(pts)
+
+
+def rect_points(x0, x1, y0, y1, step=0.3) -> np.ndarray:
+    """사각형 안을 채우는 점 (글자가 그 자리를 피하게 할 때 쓴다)."""
+    nx, ny = int(math.ceil((x1 - x0) / step)) + 1, int(math.ceil((y1 - y0) / step)) + 1
+    gx, gy = np.meshgrid(np.linspace(x0, x1, nx), np.linspace(y0, y1, ny))      # 가장자리를 넘지 않게
+    return np.column_stack([gx.ravel(), gy.ravel()])
+
+
+def _clearance_pt(cx, cy, w, h, pts, px, py) -> float:
+    """상자(중심 cx, cy · 크기 w, h)에서 점들까지의 가장 짧은 거리 (pt)."""
+    dx = np.maximum(np.abs(pts[:, 0] - cx) - w / 2, 0.0) / px
+    dy = np.maximum(np.abs(pts[:, 1] - cy) - h / 2, 0.0) / py
+    return float(np.hypot(dx, dy).min())
+
+
+def label_height(ax, box, others, keepout: np.ndarray, x_room, fs: float) -> None:
+    """장애물에 높이를 적는다. 안에 들어가면 안에(가로, 안 되면 세로), 안 들어가면 바로 옆에 둔다.
+
+    들어갈 수 있는 자리 가운데 keepout 점들에서 충분히 떨어진 곳을 고르고, 그중 장애물 가운데에 가까운 곳을 쓴다.
+    """
+    x0, x1, y0, y1, hgt = box
+    text = f'{hgt:g} m'
+    px, py = fc.data_per_point(ax)
+    tw, th, m = 0.60 * fs * len(text), 1.05 * fs, 1.6       # 글자 상자와 여백 (pt)
+    wd, hd = (tw + 2 * m) * px, (th + 2 * m) * py           # 가로로 쓸 때의 크기 (m)
+    wr, hr = (th + 2 * m) * px, (tw + 2 * m) * py           # 세로로 쓸 때
+
+    def span(lo, hi, size, n):
+        lo, hi = lo + size / 2, hi - size / 2
+        return list(np.linspace(lo, hi, n)) if hi > lo else ([(lo + hi) / 2] if hi > lo - 1e-9 else [])
+
+    cands = [(0, cx, cy, wd, hd, 0) for cx in span(x0, x1, wd, 9) for cy in span(y0, y1, hd, 15)]
+    cands += [(0, cx, cy, wr, hr, 90) for cx in span(x0, x1, wr, 3) for cy in span(y0, y1, hr, 15)]
+    gap = 2.0 * px
+    for cx in (x0 - gap - wd / 2, x1 + gap + wd / 2):       # 옆에 가로로
+        for cy in span(y0, y1, hd, 15):
+            free = (x_room[0] <= cx - wd / 2 and cx + wd / 2 <= x_room[1]
+                    and all(cx + wd / 2 <= o[0] or cx - wd / 2 >= o[1] or cy + hd / 2 <= o[2] or cy - hd / 2 >= o[3]
+                            for o in others))
+            if free:
+                cands.append((1, cx, cy, wd, hd, 0))
+    assert cands, f'높이 글자를 둘 자리가 없다: {box}'
+    scored = [(c, _clearance_pt(c[1], c[2], c[3], c[4], keepout, px, py)) for c in cands]
+    mid = ((x0 + x1) / 2, (y0 + y1) / 2)
+    ok = [c for c, d in scored if d >= 5.0]
+    if ok:
+        kind, cx, cy, _, _, rot = min(ok, key=lambda c: (c[0], math.hypot((c[1] - mid[0]) / px, (c[2] - mid[1]) / py)))
+    else:
+        kind, cx, cy, _, _, rot = max(scored, key=lambda cd: cd[1])[0]
+    ax.text(cx, cy, text, ha='center', va='center', rotation=rot, fontsize=fs,
+            color=LABEL_INK[hgt] if kind == 0 else INK, zorder=7)
+
+
+def draw_scene(ax, run: dict) -> None:
+    """벽 · 장애물 · 궤적 · 출발 · 목표를 그린다 (축 범위와 글자는 부르는 쪽에서 정한다)."""
+    s, od = SCENARIOS[run['name']], run['odom']
+    for x0, x1, y0, y1, hgt in wall_boxes(s['size']) + list(s['boxes']):
+        ax.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, fc=GRAY[hgt], ec='none', zorder=2))
+    # 궤적: 비행 점프에서 끊어 주행 구간만 실선으로
+    halo = [patheffects.Stroke(linewidth=3.0, foreground='white'), patheffects.Normal()]
+    cuts = [0] + [j + 1 for j in run['jumps']] + [len(od)]
+    for a, b in zip(cuts, cuts[1:]):
+        ax.plot(od[a:b, 1], od[a:b, 2], color=C_GROUND, lw=1.5, zorder=5, path_effects=halo,
+                solid_joinstyle='round', gid='driven')
+    for j in run['jumps']:
+        (xa, ya), (xb, yb) = od[j, 1:3], od[j + 1, 1:3]
+        ax.plot([xa, xb], [ya, yb], color=C_AIR, lw=1.6, ls=DASH, zorder=6, gid='flown')
+        ax.plot(xa, ya, marker='^', ms=5.4, mfc=C_AIR, mec='white', mew=0.7, zorder=8, gid='takeoff')
+        ax.plot(xb, yb, marker='v', ms=5.4, mfc=C_AIR, mec='white', mew=0.7, zorder=8, gid='landing')
+    ax.plot(*s['start'], marker='s', ms=4.6, mfc='white', mec=INK, mew=0.9, zorder=9, gid='start')
+    ax.plot(*s['goal'], marker='*', ms=8.0, mfc='white', mec=INK, mew=0.8, zorder=9, gid='goal')
+
+
+def zoom_window(run: dict):
+    """궤적이 맵에 비해 아주 짧으면 키워 보일 창 (x0, x1, y0, y1), 아니면 None."""
+    s, od = SCENARIOS[run['name']], run['odom']
+    w, h = s['size']
+    xs = np.concatenate([od[:, 1], [s['start'][0], s['goal'][0]]])
+    ys = np.concatenate([od[:, 2], [s['start'][1], s['goal'][1]]])
+    if np.ptp(xs) > ZOOM_IF * w:
+        return None
+    mx, my = 1.2, 1.6                                        # 궤적 둘레에 더 보이는 폭 (m)
+    return (max(xs.min() - mx, 0.0), min(xs.max() + mx, w), max(ys.min() - my, 0.0), min(ys.max() + my, h))
+
+
+def add_zoom(ax, run: dict, win, keepout: np.ndarray, fs: float):
+    """창(win)을 키운 그림을 가장 큰 장애물 위에 놓는다. 키운 그림이 차지한 자리 (x0, x1, y0, y1) 를 돌려준다."""
+    fig = ax.figure
+    wx0, wx1, wy0, wy1 = win
+    boxes = SCENARIOS[run['name']]['boxes']
+    host = max(boxes, key=lambda b: (b[1] - b[0]) * (b[3] - b[2]))
+    m = 0.9                                                  # 장애물 가장자리에서 띄우는 거리 (m)
+    mag = min(ZOOM_MAX, (host[1] - host[0] - 2 * m) / (wx1 - wx0), (host[3] - host[2] - 3 * m) / (wy1 - wy0))
+    assert mag > 1.3, f"{run['name']}: 확대 그림을 놓을 자리가 모자라다 (배율 {mag:.2f})"
+    iw, ih = (wx1 - wx0) * mag, (wy1 - wy0) * mag
+    ix0 = min(max((wx0 + wx1) / 2 - iw / 2, host[0] + m), host[1] - m - iw)
+    below = (wy0 + wy1) / 2 < (host[2] + host[3]) / 2        # 창이 장애물 아래쪽에 있다 -> 그쪽 가장자리에 붙인다
+    iy0 = host[2] + 1.2 * m if below else host[3] - 1.2 * m - ih
+    (fx0, fy0), (fx1, fy1) = fig.transFigure.inverted().transform(
+        ax.transData.transform([(ix0, iy0), (ix0 + iw, iy0 + ih)]))
+    iax = fig.add_axes([fx0, fy0, fx1 - fx0, fy1 - fy0], zorder=ax.get_zorder() + 1)
+    iax.set_xlim(wx0, wx1)
+    iax.set_ylim(wy0, wy1)
+    iax.set_aspect('equal')
+    iax.set_xticks([])
+    iax.set_yticks([])
+    for sp in iax.spines.values():
+        sp.set_visible(True)
+        sp.set_color(ZOOM_LINK)
+        sp.set_linewidth(0.8)
+    draw_scene(iax, run)
+    for i, b in enumerate(boxes):                            # 창 안에 있는 장애물의 높이는 키운 그림에 적는다
+        if in_window(b, win):
+            clipped = (max(b[0], wx0), min(b[1], wx1), max(b[2], wy0), min(b[3], wy1), b[4])
+            label_height(iax, clipped, [o[:4] for k, o in enumerate(boxes) if k != i], keepout, (wx0, wx1), fs)
+    # 눈금자: 네 구석 가운데 궤적에서 가장 먼 곳
+    bar, px, py = 1.0, *fc.data_per_point(iax)
+    corners = [(x, y) for x in (wx0 + 5 * px, wx1 - 5 * px - bar) for y in (wy0 + 6 * py, wy1 - 15 * py)]
+    bx, by = max(corners, key=lambda c: _clearance_pt(c[0] + bar / 2, c[1] + 4 * py, bar, 10 * py, keepout, px, py))
+    iax.plot([bx, bx + bar], [by, by], color=INK, lw=1.2, solid_capstyle='butt', zorder=9)
+    iax.text(bx + bar / 2, by + 1.5 * py, f'{bar:g} m', ha='center', va='bottom', fontsize=fs - 0.3, zorder=9)
+    # 원래 자리 표시와 이음선
+    ax.add_patch(Rectangle((wx0, wy0), wx1 - wx0, wy1 - wy0, fc='none', ec=INK2, lw=0.6, zorder=9))
+    src_y, dst_y = (wy1, iy0) if below else (wy0, iy0 + ih)
+    for xa, xb in ((wx0, ix0), (wx1, ix0 + iw)):
+        ax.plot([xa, xb], [src_y, dst_y], color=ZOOM_LINK, lw=0.6, zorder=3)
+    return ix0, ix0 + iw, iy0, iy0 + ih
+
+
+def in_window(box, win) -> bool:
+    """장애물의 가운데가 확대 창 안에 있는가."""
+    return win is not None and win[0] <= (box[0] + box[1]) / 2 <= win[1] and win[2] <= (box[2] + box[3]) / 2 <= win[3]
+
+
+def draw_map(ax, run: dict, fs: float = 6.5) -> None:
+    s = SCENARIOS[run['name']]
+    w, h = s['size']
+    ax.set_xlim(-PAD, w + PAD)
+    ax.set_ylim(-PAD, h + PAD)
+    ax.set_aspect('equal')
+    for sp in ax.spines.values():
+        sp.set_visible(False)
+    ax.xaxis.set_major_locator(MultipleLocator(5))
+    ax.yaxis.set_major_locator(MultipleLocator(3 if h <= 8 else 5))
+    ax.tick_params(length=2.0, pad=1.5)
+    draw_scene(ax, run)
+
+    keep = keepout_points(run)
+    win = zoom_window(run)
+    if win is not None:                                      # 키운 그림과 원래 자리도 글자가 피한다
+        zoom = add_zoom(ax, run, win, keep, fs)
+        keep = np.vstack([keep, rect_points(*zoom), rect_points(*win)])
+    for i, b in enumerate(s['boxes']):
+        if not in_window(b, win):
+            label_height(ax, b, [o[:4] for k, o in enumerate(s['boxes']) if k != i], keep, (WALL_T, w - WALL_T), fs)
+
+
+def legend_handles(runs: list[dict]) -> tuple[list, list]:
+    """(궤적·표식 항목, 높이 항목) — 주어진 실행에 실제로 나오는 것만."""
+    flew = any(r['jumps'] for r in runs)
+    track = [Line2D([], [], color=C_GROUND, lw=1.5, label='driven path (odometry)')]
+    if flew:
+        track += [Line2D([], [], color=C_AIR, lw=1.6, ls=DASH, label='flown segment'),
+                  Line2D([], [], color=C_AIR, lw=0, marker='^', ms=5.4, mec='white', mew=0.7, label='take-off'),
+                  Line2D([], [], color=C_AIR, lw=0, marker='v', ms=5.4, mec='white', mew=0.7, label='landing')]
+    track += [Line2D([], [], color=INK, lw=0, marker='s', ms=4.6, mfc='white', mew=0.9, label='start'),
+              Line2D([], [], color=INK, lw=0, marker='*', ms=8.0, mfc='white', mew=0.8, label='goal')]
+    present = sorted({b[4] for r in runs for b in SCENARIOS[r['name']]['boxes']} | {WALL_H})
+    heights = [Patch(fc=GRAY[v], ec='none', label=f'{v:g} m') for v in present]
+    return track, heights
+
+
+def add_legends(fig, runs: list[dict], x_in: float, y_in: float, x_heights_in: float) -> None:
+    """왼쪽 위 모서리를 (x_in, y_in) 에 맞춰 궤적 범례를, x_heights_in 에 높이 범례를 놓는다 (인치)."""
+    fw, fh = fig.get_size_inches()
+    track, heights = legend_handles(runs)
+    kw = dict(loc='upper left', borderaxespad=0.0, borderpad=0.0, handlelength=2.2, handletextpad=0.6,
+              labelspacing=0.42, fontsize=6.8)
+    fig.legend(handles=track, bbox_to_anchor=(x_in / fw, y_in / fh), ncol=2, columnspacing=1.3, **kw)
+    leg = fig.legend(handles=heights, bbox_to_anchor=(x_heights_in / fw, y_in / fh), ncol=1, title='height',
+                     title_fontsize=6.8, alignment='left', **kw)
+    leg.get_title().set_color(INK2)
+
+
+def draw_all(runs: dict):
+    W = fc.COL2
+    left, gap_c, right = 0.42, 0.50, 0.10
+    cw = (W - left - gap_c - right) / 2                      # 한 칸 너비
+    head, ticks, gap_r, foot, top_pad = 0.21, 0.18, 0.09, 0.40, 0.07
+    size = {n: SCENARIOS[n]['size'] for n in ORDER}
+    hgt = {n: cw * (size[n][1] + 2 * PAD) / (size[n][0] + 2 * PAD) for n in ORDER}   # 칸 너비에 맞춘 패널 높이
+    rows = [ORDER[0:2], ORDER[2:4], ORDER[4:6]]
+    row_h = [max(hgt[n] for n in r) for r in rows]
+    H = foot + row_h[2] + head + sum(gap_r + ticks + row_h[k] + head for k in (1, 0)) + top_pad
+    fig = plt.figure(figsize=(W, H))
+    top = H - top_pad
+    for k, row in enumerate(rows):
+        y_top = top - head
+        for c, name in enumerate(row):
+            x0 = left + c * (cw + gap_c)
+            ax = fc.axes_in(fig, x0, y_top - hgt[name], cw, hgt[name])
+            draw_map(ax, runs[name])
+            fig.text(x0 / W, (y_top + 0.045) / H, name, fontsize=7.6, fontweight='bold', va='bottom')
+            fig.text((x0 + cw) / W, (y_top + 0.045) / H, describe(name), fontsize=6.6, color=INK2, va='bottom',
+                     ha='right')
+            if c == 0:
+                ax.set_ylabel('y (m)', labelpad=2)
+            if k == len(rows) - 1:
+                ax.set_xlabel('x (m)', labelpad=2)
+        top = y_top - row_h[k] - ticks - gap_r
+    # 범례: 마지막 줄 왼쪽 칸에서 낮은 패널 아래 남는 자리
+    add_legends(fig, list(runs.values()), left, foot + row_h[2] - hgt[rows[2][0]] - ticks - 0.24, left + cw - 0.62)
+    return fig
+
+
+def draw_single(run: dict):
+    name = run['name']
+    w, h = SCENARIOS[name]['size']
+    W, left, right = fc.COL1, 0.40, 0.08
+    aw = W - left - right
+    ah = aw * (h + 2 * PAD) / (w + 2 * PAD)
+    n_rows = max(math.ceil(len(legend_handles([run])[0]) / 2), len(legend_handles([run])[1]) + 1)
+    foot = 0.40 + 0.142 * n_rows
+    H = foot + ah + 0.27
+    fig = plt.figure(figsize=(W, H))
+    ax = fc.axes_in(fig, left, foot, aw, ah)
+    draw_map(ax, run)
+    ax.set_xlabel('x (m)', labelpad=2)
+    ax.set_ylabel('y (m)', labelpad=2)
+    fig.text(left / W, (foot + ah + 0.055) / H, name, fontsize=7.6, fontweight='bold', va='bottom')
+    fig.text((W - right) / W, (foot + ah + 0.055) / H, describe(name), fontsize=6.6, color=INK2, va='bottom',
+             ha='right')
+    add_legends(fig, [run], 0.08, foot - 0.40, W - right - 0.62)
+    return fig
+
+
+def report(runs: dict) -> None:
+    """그린 값을 글로 찍는다 (그림의 표 판)."""
+    for name in ORDER:
+        r, od = runs[name], runs[name]['odom']
+        line = (f"{name:<17} {r['result']} · {r['duration']:.1f} s · odom {len(od)}점 "
+                f"({od[0, 1]:.2f}, {od[0, 2]:.2f}) -> ({od[-1, 1]:.2f}, {od[-1, 2]:.2f}) · 목표 {r['goal']}")
+        if r['jumps']:
+            for j, d in zip(r['jumps'], r['hops']):
+                line += (f" · 비행 {d:.2f} m: ({od[j, 1]:.2f}, {od[j, 2]:.2f}) t={od[j, 0]:.1f} s -> "
+                         f"({od[j + 1, 1]:.2f}, {od[j + 1, 2]:.2f})")
+        else:
+            line += ' · 지상만'
+        print(line)
+
+
+def main() -> None:
+    assert set(ORDER) == set(FIRST_SET), sorted(FIRST_SET)   # 11-29 Gazebo 기록이 있는 맵
+    runs = {name: load_run(name) for name in ORDER}
+    report(runs)
+    fc.save(draw_all(runs), 'fig_scenario_maps')
+    for name in ORDER:
+        fc.save(draw_single(runs[name]), f'fig_map_{name}')
+
+
+if __name__ == '__main__':
+    main()

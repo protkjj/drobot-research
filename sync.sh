@@ -12,9 +12,14 @@
 #   ./sync.sh watch        파일이 바뀔 때마다 자동 동기화 (Ctrl+C로 중지)
 #   ./sync.sh sim [world] [planner]   시뮬레이션 실행 (기본: medium_open proposed)
 #   ./sync.sh run <world> [planner]   시뮬레이션 + 목표 전송 + 궤적 기록 (포스터용)
+#       planner: proposed | rover_only | drone_only | shortest_hybrid | smac2d
+#                비교 대상(rover_only 등)은 proposed 와 같은 플래너에 제한만 건 것이다 (RUN 3-F)
 #       DROBOT_ENERGY=derived ./sync.sh run medium_open   <- 비행이 선택되는 세트
 #       DROBOT_ENERGY=estimated_v1 DROBOT_LAUNCH_ARGS="use_prior_map:=true slam:=false" \
 #         ./sync.sh run scn_mixed                         <- 추정 에너지 세트 + 상황별 맵 (RUN 3-D)
+#       DROBOT_RUN_JSON=<경로>     결과 JSON 을 둘 곳 (기본 benchmark/results/sim_<월드>_<세트>.json)
+#       DROBOT_RUN_SUMMARY=<경로>  요약 한 줄을 덧붙일 CSV (기본 data/trial_summary.csv, 빈 값이면 안 씀)
+#       같은 조합을 여러 번 돌리고 집계하려면 tools/run_batch.py (RUN 3-E)
 #   ./sync.sh stop         시뮬레이션 종료
 #
 # 주의: 빌드와 시뮬레이션을 동시에 돌리지 않는다.
@@ -77,6 +82,11 @@ RSYNC_OPTS=(
 # drobot_nav2_plugins 의 ModeAwareController·ModeAwareProgressChecker 를 쓰고,
 # 변신 노드(transform_manager)는 drobot_controller 에 있다. 빠져 있으면 빌드는
 # 조용히 성공하고 시뮬에서 controller_server 가 플러그인을 못 찾는다 (RUN 3-C).
+# 아는 플래너(방식). src/drobot_bringup/config/planner_variants.yaml 의 methods + smac2d 와
+# 같아야 한다 (test_param_consistency.py 가 본다). 이 스크립트를 돌리는 쪽에는 PyYAML 이
+# 없을 수 있어 목록을 여기에도 둔다.
+KNOWN_PLANNERS="smac2d proposed rover_only drone_only shortest_hybrid"
+
 PKGS="drobot_msgs drobot_hybrid_planner drobot_costmap_2_5d drobot_nav2_plugins \
 drobot_mode_manager drobot_experiments drobot_energy_model \
 drobot_bringup drobot_description drobot_controller"
@@ -185,10 +195,15 @@ check_sim_args() {
   case "$world" in
     -*) echo "오류: 월드 이름에 플래그가 들어왔다 ('$world')." >&2; ok=1 ;;
   esac
+  # 모르는 이름은 멈춘다. 예전에는 경고만 하고 넘겼는데, launch 가 proposed 가 아닌 이름을
+  # 전부 SMAC 2D 로 돌려서 '로버 only 로 적힌 SMAC 실행' 이 나올 수 있었다 (2026-11-29).
   case "$planner" in
-    smac2d|proposed) ;;
     -*|"") echo "오류: 플래너 이름이 이상하다 ('$planner')." >&2; ok=1 ;;
-    *) echo "경고: 모르는 플래너 '$planner' (아는 것: smac2d proposed)" >&2 ;;
+    *)
+      case " $KNOWN_PLANNERS " in
+        *" $planner "*) ;;
+        *) echo "오류: 모르는 플래너 '$planner' (아는 것: $KNOWN_PLANNERS)" >&2; ok=1 ;;
+      esac ;;
   esac
   case "$mode" in
     headless|gui) ;;
@@ -287,11 +302,49 @@ do_run() {
   local planner="${3:-proposed}"
   local energy="${DROBOT_ENERGY:-default}"
   local json="sim_${world}_${energy}.json"
+  # 비교 대상은 이름에 방식을 넣는다 — 같은 월드·세트의 제안 방식 기록을 덮어쓰지 않게.
+  [ "$planner" != proposed ] && json="sim_${world}_${planner}_${energy}.json"
   # 재현 실험용 (선택): 목표를 직접 주거나 기록 시간을 늘린다.
   #   DROBOT_RUN_GOAL="1.68 10.33" DROBOT_RUN_TIMEOUT=300 ./sync.sh run base_map_h0.5
   local extra=""
   [ -n "${DROBOT_RUN_GOAL:-}" ] && extra="$extra --goal $DROBOT_RUN_GOAL"
   [ -n "${DROBOT_RUN_TIMEOUT:-}" ] && extra="$extra --timeout $DROBOT_RUN_TIMEOUT"
+
+  # 결과 JSON 을 둘 곳 (이 스크립트를 돌리는 쪽의 경로). 기본은
+  # benchmark/results/sim_<월드>_<세트>.json 이고 돌릴 때마다 덮어쓴다.
+  # 같은 조합을 여러 번 돌릴 때는(tools/run_batch.py) 실행마다 다른 이름을 준다 —
+  # 저장소에 넣어 둔 기록을 덮어쓰지 않게. 이때는 원격의 임시 파일도 이름을 따로 쓰고
+  # 회수한 뒤 지운다.
+  #   DROBOT_RUN_JSON=dumps/try/blocked_1.json ./sync.sh run scn_blocked
+  local dest="$LOCAL_DIR/benchmark/results/$json"
+  local keep_remote=1
+  if [ -n "${DROBOT_RUN_JSON:-}" ]; then
+    dest="$DROBOT_RUN_JSON"
+    json="sim_$(basename "$dest")"          # 저장소 루트의 /sim_*.json 은 .gitignore 에 있다
+    keep_remote=0
+    case "$json" in
+      *[!A-Za-z0-9._-]*)
+        echo "오류: DROBOT_RUN_JSON 의 파일 이름에는 영숫자와 . _ - 만 쓸 수 있다 ($(basename "$dest"))" >&2
+        return 1 ;;
+    esac
+  fi
+
+  # 요약 한 줄(trial_summary)을 덧붙일 CSV. 컨테이너 안에서 쓰는 경로라 저장소 기준
+  # 상대 경로로 준다 (/app = 저장소 루트). 이미 있는 폴더여야 호스트 사용자가 지울 수 있다.
+  #   안 주면   data/trial_summary.csv — 팀의 실험 기록이다
+  #   경로      그 파일에 (시험 삼아 돌리는 실행을 팀 기록에 섞지 않을 때)
+  #   빈 값     남기지 않는다:  DROBOT_RUN_SUMMARY= ./sync.sh run scn_open
+  local summary_file=""
+  if [ -n "${DROBOT_RUN_SUMMARY+x}" ]; then
+    case "$DROBOT_RUN_SUMMARY" in
+      *[!A-Za-z0-9._/-]*)
+        echo "오류: DROBOT_RUN_SUMMARY 에는 영숫자와 . _ - / 만 쓸 수 있다 ($DROBOT_RUN_SUMMARY)" >&2
+        return 1 ;;
+    esac
+    summary_file="$DROBOT_RUN_SUMMARY"
+    # 큰따옴표째 넘긴다 — 빈 값이 빈 인자("")로 가야 record_run 이 '안 씀' 으로 읽는다
+    extra="$extra --summary \"$summary_file\""
+  fi
 
   ensure_container || return 1
   stop_sim
@@ -330,6 +383,18 @@ do_run() {
   case " ${DROBOT_LAUNCH_ARGS:-} " in
     *" slam:=false "*) mm_args="$mm_args -p pause_slam_during_flight:=false" ;;
   esac
+  # 방식이 mode_manager 값을 바꾸면 그것도 넘긴다 (드론 only: 1 회 비행 거리 한계를 푼다 —
+  # 플래너만 풀면 18 m 비행을 계획해도 mode_manager 가 5 m 한계로 거부한다).
+  # 표는 config/planner_variants.yaml 한 곳이고 컨테이너 안에서 읽는다. DROBOT_MM_ARGS 가
+  # 뒤에 와서 손으로 준 값이 이긴다.
+  local variant_mm
+  if ! variant_mm=$(ssh "$REMOTE" "docker exec drobot_ros2 python3 /app/tools/planner_variant.py mm-args $planner"); then
+    echo "!! 방식 '$planner' 의 mode_manager 값을 읽지 못했다 (tools/planner_variant.py)" >&2
+    stop_sim
+    return 1
+  fi
+  mm_args="$(printf '%s %s' "$variant_mm" "$mm_args" | tr -s ' ')"
+  mm_args="${mm_args# }"; mm_args="${mm_args% }"
 
   echo "==> mode_manager 기동${mm_args:+ ($mm_args)}"
   ssh "$REMOTE" "docker exec -d drobot_ros2 bash -lc '
@@ -343,20 +408,43 @@ do_run() {
   # 예전엔 -u 로 띄웠는데 ROS(DDS)가 다른 사용자끼리 통신하지 못해서
   # 토픽을 하나도 못 받고 목표도 bt_navigator 에 닿지 않았다 (2026-10-02).
   # 결과 파일만 호스트 사용자에게 돌려준다.
-  echo "==> 목표 전송 + 궤적 기록: $world"
+  #
+  # --energy 로 이 실행의 에너지 세트를 알려 준다 (2026-11-29). JSON 에 남고, 요약의 에너지
+  # 세 칸이 그 세트의 계수로 채워진다 — 플래너의 에너지 모델을 실제로 간 궤적에 적용한
+  # 모델 값이다 (측정 아님, executed_energy.py).
+  # 기록 전에 지난 실행의 임시 파일을 지운다. 남아 있으면 record_run 이 기록에 실패했을 때
+  # 지난 결과가 이번 것처럼 회수된다.
+  # --planner 로 어느 방식으로 돌렸는지도 넘긴다. 예전에는 넘기지 않아 무엇으로 돌리든
+  # 요약의 planner 열에 proposed 로 적혔다.
+  echo "==> 목표 전송 + 궤적 기록: $world (플래너 $planner · 에너지 세트 $energy)"
   ssh -t "$REMOTE" "docker exec drobot_ros2 bash -lc '
       cd /app && source /opt/ros/jazzy/setup.bash && source install/setup.bash
+      rm -f /app/$json
       python3 src/drobot_experiments/drobot_experiments/record_run.py \
-        --world $world --out /app/$json $extra
-      chown \$(stat -c %u:%g /app) /app/$json /app/mode_manager.log 2>/dev/null || true
+        --world $world --planner $planner --out /app/$json --energy $energy $extra
+      chown \$(stat -c %u:%g /app) /app/$json /app/mode_manager.log $summary_file 2>/dev/null || true
     '"
 
   echo "==> 결과 회수"
-  rsync -az "$REMOTE:$REMOTE_DIR/$json" "$LOCAL_DIR/benchmark/results/$json"
-  echo "    benchmark/results/$json"
+  mkdir -p "$(dirname "$dest")"
+  if ! rsync -az "$REMOTE:$REMOTE_DIR/$json" "$dest"; then
+    # 예전에는 여기서 스크립트가 그대로 죽어 (set -e) 시뮬이 켜진 채 남았다.
+    echo "!! 결과 JSON 이 없다 — record_run 이 기록하지 못했다. 위 출력을 볼 것" >&2
+    stop_sim
+    return 1
+  fi
+  # 저장소 안이면 저장소 기준 경로로 보여 준다
+  local shown="$dest"
+  case "$dest" in
+    "$LOCAL_DIR"*) shown="${dest#"$LOCAL_DIR"}"; shown="${shown#/}" ;;
+  esac
+  echo "    $shown"
+  if [ "$keep_remote" = 0 ]; then
+    ssh "$REMOTE" "rm -f $REMOTE_DIR/$json" || true
+  fi
 
   stop_sim
-  echo "==> 그림: python3 benchmark/plot_sim_run.py benchmark/results/$json"
+  echo "==> 그림: python3 benchmark/plot_sim_run.py $shown"
 }
 
 case "${1:-sync}" in

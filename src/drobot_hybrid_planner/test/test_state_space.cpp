@@ -241,6 +241,65 @@ TEST_F(StateSpaceTest, ModalGatesTakeoffAndClimb)
 
 
 // ---------------------------------------------------------------------------
+// 드론 only (비교 대상, 2026-11-29) — 바퀴로 움직이지 않는다
+// ---------------------------------------------------------------------------
+TEST_F(StateSpaceTest, DroneOnlyNeverDrives)
+{
+  const ProblemSpec spec = makeSpec(Modal::DroneOnly);
+  EXPECT_TRUE(spec.allowFly());
+  EXPECT_FALSE(spec.allowDrive());
+  EXPECT_FALSE(spec.allowClimb());
+
+  // 지상 상태에서 나오는 전이는 제자리 이륙뿐이다 — 옆 칸으로 굴러가지 않는다
+  std::vector<ProblemSpec::Edge> out;
+  spec.neighbors(State{1, kMidY, GROUND, 0}, out);
+  ASSERT_FALSE(out.empty()) << "이륙 전이가 있어야 한다";
+  for (const auto & e : out) {
+    EXPECT_EQ(e.next.mode, AIR);
+    EXPECT_EQ(e.next.mx, 1u);
+    EXPECT_EQ(e.next.my, kMidY);
+    EXPECT_EQ(e.acc.n_takeoff, 1);
+    EXPECT_NEAR(e.acc.dist_ground, 0.0, 1e-12);
+  }
+
+  // 다른 modal 은 그대로 주행한다 (대조)
+  for (const Modal m : {Modal::RoverDetour, Modal::RoverClimb, Modal::Hybrid}) {
+    const ProblemSpec other = makeSpec(m);
+    EXPECT_TRUE(other.allowDrive());
+    EXPECT_TRUE(hasTransition(other, State{1, kMidY, GROUND, 0}, State{2, kMidY, GROUND, 0}));
+  }
+}
+
+TEST_F(StateSpaceTest, DroneOnlyFliesAcrossAndLands)
+{
+  const ProblemSpec spec = makeSpec(Modal::DroneOnly);
+  const auto seen = reachable(spec, State{1, kMidY, GROUND, 0});
+
+  // 장애물 건너편의 '지상' 상태에 닿는다 = 날아 넘어 내려앉을 수 있다
+  const bool landed_across = std::any_of(
+    seen.begin(), seen.end(),
+    [](const auto & k) {return std::get<0>(k) > kWallX && std::get<2>(k) == GROUND;});
+  EXPECT_TRUE(landed_across);
+
+  // 장애물 칸에는 내려앉지 않는다 (로버가 설 수 없는 칸)
+  const bool landed_on_obstacle = std::any_of(
+    seen.begin(), seen.end(),
+    [](const auto & k) {return std::get<0>(k) == kWallX && std::get<2>(k) == GROUND;});
+  EXPECT_FALSE(landed_on_obstacle);
+}
+
+TEST_F(StateSpaceTest, DroneOnlyHeuristicUsesAirUnitCost)
+{
+  // 주행이 없으므로 1 m 비용의 하한은 비행 단가다. 주행·비행을 다 하는 modal 은 둘 중 싼 쪽.
+  const double ground = model_.cost(model_.groundMove(1.0));
+  const double air = model_.cost(model_.airMoveHorizontal(1.0, 1e3));
+  EXPECT_NEAR(makeSpec(Modal::DroneOnly).unitCostMin(), air, 1e-12);
+  EXPECT_NEAR(makeSpec(Modal::Hybrid).unitCostMin(), std::min(ground, air), 1e-12);
+  EXPECT_NEAR(makeSpec(Modal::RoverDetour).unitCostMin(), ground, 1e-12);
+}
+
+
+// ---------------------------------------------------------------------------
 // 밟고넘기는 장애물을 지상으로 건넌다 (대조군)
 // ---------------------------------------------------------------------------
 TEST_F(StateSpaceTest, RoverClimbCrossesObstacleOnGround)
