@@ -786,7 +786,8 @@ protected:
     }
   }
 
-  ProblemSpec makeHeightSpec(double air_level_step = 0.10, bool prune = false)
+  ProblemSpec makeHeightSpec(
+    double air_level_step = 0.10, bool prune = false, double air_body_radius = 0.0)
   {
     std::static_pointer_cast<LayerTerrainSource>(layer_terrain_)->setHeightGrid(
       height_.get(), 0.01);
@@ -796,6 +797,7 @@ protected:
     p.modal = Modal::Hybrid;
     p.air_level_step = air_level_step;
     p.prune_air_levels = prune;
+    p.air_body_radius = air_body_radius;
     return ProblemSpec(master_.get(), layer_terrain_, &model_, p);
   }
 
@@ -952,6 +954,39 @@ TEST_F(LayerHeightTest, SameHeightInFreeCellStillMakesLevel)
   const int lv = lowestUsableLevel(spec, mx, kMidY);
   ASSERT_GE(lv, 0);
   EXPECT_NEAR(spec.levelZ(static_cast<uint8_t>(lv)), 1.70, 1e-9);
+}
+
+TEST_F(LayerHeightTest, AirBodyKeepsAwayFromTallObstacle)
+{
+  // 2026-11-29 hard_corridor: 중심 칸만 보니 비행이 벽 모서리를 5 cm 옆으로 스쳤다.
+  // 1.0 m 장애물 옆 0.25 m 칸 — 중심만 보면 0.8 m 로 날 수 있지만, 몸체 반경 0.35 m 면
+  // 장애물이 몸체 아래에 들어오므로 1.2 m 이상이어야 한다.
+  setWallHeight(1.00);
+  const unsigned int near = kWallX - 5;   // 0.25 m 옆
+  const unsigned int far = kWallX - 8;    // 0.40 m 옆
+  const ProblemSpec center = makeHeightSpec(0.10, false, 0.0);
+  const ProblemSpec body = makeHeightSpec(0.10, false, 0.35);
+  ASSERT_GE(lowestUsableLevel(center, near, kMidY), 0);
+  const int lc = lowestUsableLevel(center, near, kMidY);
+  EXPECT_NEAR(center.levelZ(static_cast<uint8_t>(lc)), 0.80, 1e-9);
+  const int lv = lowestUsableLevel(body, near, kMidY);
+  ASSERT_GE(lv, 0);
+  EXPECT_GE(body.levelZ(static_cast<uint8_t>(lv)), 1.00 + model_.minFlightClearance() - 1e-9);
+  // 반경 밖이면 예전처럼 낮게 난다
+  const int lf = lowestUsableLevel(body, far, kMidY);
+  ASSERT_GE(lf, 0);
+  EXPECT_NEAR(body.levelZ(static_cast<uint8_t>(lf)), 0.80, 1e-9);
+}
+
+TEST_F(LayerHeightTest, AirBodyCannotSkimLethalWall)
+{
+  // LETHAL(벽) 옆 반경 안 칸은 어떤 고도로도 날 수 없다
+  for (unsigned int my = 0; my < kNy; ++my) {
+    master_->setCost(kWallX, my, nav2_costmap_2d::LETHAL_OBSTACLE);
+  }
+  const ProblemSpec body = makeHeightSpec(0.10, false, 0.35);
+  EXPECT_EQ(lowestUsableLevel(body, kWallX - 5, kMidY), -1);
+  EXPECT_GE(lowestUsableLevel(body, kWallX - 8, kMidY), 0);
 }
 
 int main(int argc, char ** argv)

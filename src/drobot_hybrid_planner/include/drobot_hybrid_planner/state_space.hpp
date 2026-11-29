@@ -273,6 +273,11 @@ public:
     /// 비행 한 구간 최대 수평 거리 (m). 0 이하면 제한 없음. SSOT max_flight_distance.
     double max_flight_distance = 0.0;
     double flight_distance_bin = 0.25;   ///< State::fbin 의 구간 폭 (m)
+    /// 비행 중 몸체 반경 (m). 날 때 중심 칸만이 아니라 이 반경 안 모든 칸이
+    /// '고도 >= 높이 + 최소 여유' 를 만족해야 한다. 0 이면 중심 칸만 본다 (예전 동작).
+    /// 2026-11-29 hard_corridor: 중심만 보니 비행이 3 m 벽 모서리를 5 cm 옆으로 스쳤고,
+    /// 이착륙점도 문 옆 벽 모서리에 붙었다 (REQUIREMENTS_TRACE F-3).
+    double air_body_radius = 0.0;
 
     /// 경로 여유 (2026-10-02). 기본 0 이면 꺼진다 — 벤치마크·테스트는 예전과 같다.
     ///
@@ -315,7 +320,13 @@ public:
   /// 생성 시점(플래너 configure)에는 지도가 비어 있어 후보가 평지 위 하나(0.8 m)뿐이다.
   /// 등급 대표 높이만 쓸 때는 그것으로 충분했지만(fly_over 0.60 + 여유 0.2 = 0.8),
   /// 실제 높이를 쓰면 그 뒤에 보인 장애물 높이에 맞는 후보가 있어야 한다.
-  void updateAirLevels() {buildAirLevels();}
+  void updateAirLevels()
+  {
+    buildAirBody();
+    buildAirLevels();
+  }
+  /// 비행 판정에 쓰는 높이 — 몸체 반경 안의 최대 높이 (air_body_radius 가 0 이면 중심 칸).
+  double airTerrain(unsigned int mx, unsigned int my) const;
   /// 가장 가까운 장애물까지 거리 (m). 꺼져 있거나 계산 범위 밖이면 매우 큰 값.
   double clearance(unsigned int mx, unsigned int my) const;
   /// 이 칸을 1 m 지날 때 더해지는 여유 비용 (꺼져 있으면 0).
@@ -434,6 +445,7 @@ public:
 
 private:
   /// 생성자에서 costmap 을 훑어 비행 고도 후보를 만든다.
+  void buildAirBody();
   void buildAirLevels();
 
   /// 여유 지도에서 '장애물' 인 칸 — 이 modal 의 로버가 설 수 없는 지형.
@@ -460,6 +472,8 @@ private:
 
   /// 칸마다 가장 가까운 장애물까지 거리 (m). 비어 있으면 여유 기능이 꺼진 것.
   std::vector<float> clearance_;
+  /// 칸마다 몸체 반경 안의 최대 높이 (m). 비어 있으면 몸체 검사가 꺼진 것.
+  std::vector<float> air_height_;
   unsigned int relax_mx_ = 0;
   unsigned int relax_my_ = 0;
   unsigned int relax_r_ = 0;

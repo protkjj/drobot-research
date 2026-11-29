@@ -131,6 +131,7 @@ ProblemSpec::ProblemSpec(
   // 3D: 고도가 h + flight_clearance 로 고정이므로 h + clearance <= z_max
   h_limit_ = z_max_ - params_.flight_clearance;
 
+  buildAirBody();
   buildAirLevels();
 
   // 비행 거리 구간 수. fbin 이 uint8_t 라 255 를 넘지 않게 한다.
@@ -437,8 +438,68 @@ bool ProblemSpec::airOkAt(unsigned int mx, unsigned int my, uint8_t level) const
   // 실제로는 못 본 장애물이 있을 수 있다 — 높이를 모르면 날지 않는다.
   if (!airObservedOk(mx, my)) {return false;}
   const double z = air_levels_[level];
-  const double h = terrain(mx, my);
+  const double h = airTerrain(mx, my);
   return z >= h + model_->minFlightClearance() - 1e-9 && z <= z_max_ + 1e-9;
+}
+
+double ProblemSpec::airTerrain(unsigned int mx, unsigned int my) const
+{
+  if (air_height_.empty()) {return terrain(mx, my);}
+  return air_height_[static_cast<size_t>(my) * costmap_->getSizeInCellsX() + mx];
+}
+
+void ProblemSpec::buildAirBody()
+{
+  // 몸체 반경 안 최대 높이 지도 (air_body_radius 주석). 원판 최대 필터를 두 단계로 만든다:
+  //   1) 행마다 반폭 w (0..r) 의 구간 최댓값
+  //   2) 칸마다, 위아래 행 dy 에서 반폭 floor(sqrt(r^2 - dy^2)) 의 값 중 최댓값
+  // r = 7 칸(0.35 m), 600x400 격자에서 약 2 천만 번 비교 — 계획마다 한 번이라 감당된다.
+  air_height_.clear();
+  if (params_.air_body_radius <= 0.0) {return;}
+  const int nx = static_cast<int>(costmap_->getSizeInCellsX());
+  const int ny = static_cast<int>(costmap_->getSizeInCellsY());
+  const double res = costmap_->getResolution();
+  const int r = static_cast<int>(std::ceil(params_.air_body_radius / res - 1e-9));
+  const size_t n = static_cast<size_t>(nx) * static_cast<size_t>(ny);
+
+  std::vector<float> base(n);
+  for (int y = 0; y < ny; ++y) {
+    for (int x = 0; x < nx; ++x) {
+      base[static_cast<size_t>(y) * nx + x] = static_cast<float>(
+        terrain(static_cast<unsigned int>(x), static_cast<unsigned int>(y)));
+    }
+  }
+  std::vector<int> half(r + 1);
+  for (int dy = 0; dy <= r; ++dy) {
+    half[dy] = static_cast<int>(std::floor(std::sqrt(static_cast<double>(r * r - dy * dy)) + 1e-9));
+  }
+  std::vector<std::vector<float>> rowmax(r + 1, std::vector<float>(n));
+  for (int w = 0; w <= r; ++w) {
+    auto & out = rowmax[w];
+    for (int y = 0; y < ny; ++y) {
+      const size_t row = static_cast<size_t>(y) * nx;
+      for (int x = 0; x < nx; ++x) {
+        float m = base[row + x];
+        const int x0 = std::max(0, x - w), x1 = std::min(nx - 1, x + w);
+        for (int k = x0; k <= x1; ++k) {
+          m = std::max(m, base[row + k]);
+        }
+        out[row + x] = m;
+      }
+    }
+  }
+  air_height_.assign(n, 0.0f);
+  for (int y = 0; y < ny; ++y) {
+    for (int x = 0; x < nx; ++x) {
+      float m = base[static_cast<size_t>(y) * nx + x];
+      for (int dy = -r; dy <= r; ++dy) {
+        const int yy = y + dy;
+        if (yy < 0 || yy >= ny) {continue;}
+        m = std::max(m, rowmax[half[std::abs(dy)]][static_cast<size_t>(yy) * nx + x]);
+      }
+      air_height_[static_cast<size_t>(y) * nx + x] = m;
+    }
+  }
 }
 
 bool ProblemSpec::diagOkGround(unsigned int mx, unsigned int my, int dx, int dy) const
