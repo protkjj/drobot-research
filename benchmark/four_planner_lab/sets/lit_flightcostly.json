@@ -1,0 +1,12 @@
+{
+ "base": "default",
+ "fields": {
+  "ground_wh_per_m": 0.010185185185185186,
+  "air_wh_per_m": 0.3388888888888889,
+  "hover_power_w": 610.0,
+  "takeoff_wh": 0.8472222222222222,
+  "landing_wh": 0.6777777777777778,
+  "wh_per_altitude_m": 0.014715
+ },
+ "note": "hotel 10.0 W, drive 1.0 W, flight 600.0 W"
+}
