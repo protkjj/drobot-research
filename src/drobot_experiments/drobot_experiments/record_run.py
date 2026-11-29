@@ -71,6 +71,16 @@ GOALS = {
     "base_map_h1":     (2.0, 10.0),
     "base_map_h1.8":   (2.0, 10.0),
     "base_map_h2.5":   (2.0, 10.0),
+    "base_map_h0.5_nogap":   (2.0, 10.0),
+    "base_map_h0.5_narrow":  (2.0, 10.0),
+    "base_map_h0.5_narrow1": (2.0, 10.0),
+    # 상황별 맵 (benchmark/four_planner_lab/scenario_defs.py 와 같은 값)
+    "scn_open":         (19.0, 3.0),
+    "scn_short_detour": (19.0, 3.0),
+    "scn_blocked":      (19.0, 3.0),
+    "scn_mixed":        (19.0, 3.0),
+    "scn_loop":         (16.0, 1.5),
+    "scn_tall":         (19.0, 3.0),
 }
 
 LATCHED = QoSProfile(depth=1,
