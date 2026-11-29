@@ -126,7 +126,10 @@
       <enableSubTopic>enable</enableSubTopic>
       <!-- 위 flight_com 주석 참고. base_link 는 SDF 에 없다 (base_footprint 에 합쳐진다). -->
       <comLinkName>flight_com</comLinkName>
-      <velocityGain>2.7 2.7 2.7</velocityGain>
+      <!-- velocityGain 2.7 -> 6 (2026-11-29, F-2). 속도 응답의 시간상수 ≈ 질량 / 게인 이라
+           2.7 이면 약 1 s 로 느려, 바깥 위치 루프(mode_manager flight_controller)가 넘쳤다
+           (nogap 시뮬: 0.80 m 목표에 0.91 m, 착륙점 0.19 m 지나침). 6 이면 약 0.45 s. -->
+      <velocityGain>6 6 6</velocityGain>
       <attitudeGain>2 3 0.15</attitudeGain>
       <angularRateGain>0.4 0.52 0.18</angularRateGain>
       <maximumLinearAcceleration>2 2 2</maximumLinearAcceleration>

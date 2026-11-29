@@ -36,9 +36,12 @@ mode_manager:
     arrival_radius: 0.35  # meters
 
     # 이착륙 실행 백엔드
-    #   sim — PX4 없이 시뮬에서 전환 (현재. 시뮬에 멀티콥터 물리가 없다)
-    #   px4 — Phase 2 실물 오프보드
-    backend: "sim"
+    #   gz_multicopter — 가상 로터로 실제로 난다 (물리 비행, documents/FLIGHT_SIM_PLAN.md F-2).
+    #                    drobot_description 의 rotors.xacro 와 브리지 /drobot/cmd_vel·enable 이 필요하다.
+    #   sim — 운동학 재생 (set_pose 로 자세를 박는다. 추력 없음) — 비교 기준
+    #   px4 — Phase 2 실물 오프보드 (미구현)
+    backend: "gz_multicopter"
+    flight_control_rate: 50.0         # Hz — 위치 루프 (gz 속도 제어기는 물리 스텝마다 돈다)
 
     # ===== 좌표 프레임 =====
     # 저장소 전체가 base_footprint 를 쓴다. 인터페이스 규약 ① 을 base_footprint 로

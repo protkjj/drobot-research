@@ -55,7 +55,8 @@ from nav2_msgs.msg import SpeedLimit
 from nav_msgs.msg import Odometry, Path as NavPath
 from rcl_interfaces.msg import ParameterType
 from sensor_msgs.msg import BatteryState
-from std_msgs.msg import String
+from geometry_msgs.msg import Twist
+from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 
 import tf2_ros
@@ -63,6 +64,7 @@ import tf2_ros
 from drobot_msgs.msg import ModeSwitchPlan
 
 from drobot_mode_manager.backends import cli_sender, make_backend
+from drobot_mode_manager.flight_controller import Command, State
 from drobot_mode_manager.flight_profile import FlightSegment, Pose, air_route_from_path
 from drobot_mode_manager.flight_sequence import TakeoffAttempts, run_segment
 from drobot_mode_manager.switch_tracker import GROUND, STOPPING, SwitchPoint, SwitchTracker
@@ -176,6 +178,8 @@ class ModeManager(Node):
 
         self.create_subscription(ModeSwitchPlan, "/mode_switch_points",
                                  self._on_plan, LATCHED)
+        # 물리 비행 백엔드가 읽는 최신 상태 (/odom 마다 갱신, 비행 중에도)
+        self.latest_state: State | None = None
         self.create_subscription(Odometry, "/odom", self._on_odom, 20)
         # 플래너의 실제 경로 — 비행을 이착륙점 직선이 아니라 공중 경로대로 하려고 (2026-11-29)
         self.last_plan_poses: list[tuple[float, float, float]] = []
@@ -249,6 +253,9 @@ class ModeManager(Node):
     # ---------- 백엔드 ----------
     def _setup_backend(self):
         """자세 전송 경로를 고르고 백엔드를 만든다."""
+        if self.backend == "gz_multicopter":
+            self._setup_physical_backend()
+            return
         if self.backend not in ("sim", "gazebo"):
             self.be = make_backend(self.backend)
             self.get_logger().info(f"백엔드 {self.be.name} — 로봇을 움직이지 않는다")
@@ -285,6 +292,60 @@ class ModeManager(Node):
         self.be = make_backend(self.backend, send, style, self.dt)
         self.get_logger().info(
             f"백엔드 {self.be.name}:{style} — 월드 {self.world} · 모델 {self.model}")
+
+    def _setup_physical_backend(self):
+        """가상 로터 물리 비행 (FLIGHT_SIM_PLAN F-2). 자세를 쓰지 않고 속도 명령을 낸다.
+
+        /drobot/cmd_vel  geometry_msgs/Twist — 몸체 프레임 속도 (gz MulticopterVelocityControl)
+        /drobot/enable   std_msgs/Bool       — 모터 켜기/끄기
+        둘 다 drobot_bringup/config/common/ros_gz_bridge.yaml 이 Gazebo 로 넘긴다.
+        """
+        p = self.declare_parameter
+        cmd_topic = p("flight_cmd_topic", "/drobot/cmd_vel").value
+        en_topic = p("flight_enable_topic", "/drobot/enable").value
+        rate = float(p("flight_control_rate", 50.0).value)
+        self.flight_cmd_pub = self.create_publisher(Twist, cmd_topic, 10)
+        self.flight_en_pub = self.create_publisher(Bool, en_topic, 10)
+
+        def send(c: Command):
+            t = Twist()
+            t.linear.x, t.linear.y, t.linear.z = c.vx, c.vy, c.vz
+            t.angular.z = c.yaw_rate
+            self.flight_cmd_pub.publish(t)
+
+        def set_enable(on: bool):
+            # 한 번만 보내면 브리지가 놓칠 수 있어 몇 번 보낸다 (Bool 은 상태라 중복이 무해하다)
+            for _ in range(3):
+                self.flight_en_pub.publish(Bool(data=bool(on)))
+                time.sleep(0.02)
+
+        self.be = make_backend(
+            "gz_multicopter", send=send, get_state=self._flight_state,
+            set_enable=set_enable, now=self._now, wall_sleep=time.sleep, rate_hz=rate)
+        self.get_logger().info(
+            f"백엔드 {self.be.name} — 가상 로터 물리 비행 · 명령 {cmd_topic} · "
+            f"모터 {en_topic} · {rate:.0f} Hz")
+
+    def _flight_state(self) -> State | None:
+        """물리 비행 백엔드가 읽는 상태 (map 프레임).
+
+        /odom 은 odom 프레임이다. map->odom 을 TF 로 얻어 2D 로 옮긴다 (비행 중에는 SLAM 을
+        멈추므로 그 변환이 고정이다). TF 가 없으면 항등으로 본다 — slam:=false 시뮬에서는
+        map->odom 이 항등이라 같다.
+        """
+        s = self.latest_state
+        if s is None:
+            return None
+        try:
+            tf = self.tf_buf.lookup_transform(self.map_frame, "odom", Time())
+            tr, q = tf.transform.translation, tf.transform.rotation
+            th = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y ** 2 + q.z ** 2))
+        except Exception:
+            return s
+        c, sn = math.cos(th), math.sin(th)
+        return State(t=s.t, x=tr.x + c * s.x - sn * s.y, y=tr.y + sn * s.x + c * s.y,
+                     z=s.z + tr.z, yaw=s.yaw + th,
+                     vx=c * s.vx - sn * s.vy, vy=sn * s.vx + c * s.vy, vz=s.vz, tilt=s.tilt)
 
     def _send_via_service(self, p: Pose) -> bool:
         req = SetEntityPose.Request()
@@ -382,6 +443,7 @@ class ModeManager(Node):
         q = msg.pose.pose.orientation
         self.yaw = math.atan2(2 * (q.w * q.z + q.x * q.y),
                               1 - 2 * (q.y ** 2 + q.z ** 2))
+        self.latest_state = self._odom_state(msg)
 
         # 비행 중에는 전환 판정을 멈춘다. 백엔드가 자세를 쓰고 있어서
         # 위치가 계속 바뀌고, 그걸 '도달' 로 잘못 읽으면 안 된다.
@@ -446,6 +508,23 @@ class ModeManager(Node):
             # (비행 구간 전체를 백엔드가 한 번에 수행하기 때문).
             after = self.tracker.complete(t)
             self.get_logger().info(f"  → {after}")
+
+    @staticmethod
+    def _odom_state(msg: Odometry) -> State:
+        """/odom -> State (odom 프레임). twist 는 몸체(child) 프레임이라 회전해서 넣는다."""
+        p, q, v = msg.pose.pose.position, msg.pose.pose.orientation, msg.twist.twist.linear
+        w, x, y, z = q.w, q.x, q.y, q.z
+        # 쿼터니언 회전행렬 (몸체 -> odom)
+        r00, r01, r02 = 1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)
+        r10, r11, r12 = 2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)
+        r20, r21, r22 = 2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)
+        yaw = math.atan2(r10, r00)
+        tilt = math.acos(max(-1.0, min(1.0, r22)))      # 몸체 z 축과 연직의 각
+        t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        return State(t=t, x=p.x, y=p.y, z=p.z, yaw=yaw,
+                     vx=r00 * v.x + r01 * v.y + r02 * v.z,
+                     vy=r10 * v.x + r11 * v.y + r12 * v.z,
+                     vz=r20 * v.x + r21 * v.y + r22 * v.z, tilt=tilt)
 
     def _limit_ground_speed(self, pct: float | None):
         """지상 컨트롤러 속도 상한을 건다. None 이면 해제.
@@ -621,7 +700,11 @@ class ModeManager(Node):
         #   1) EKF 를 착륙 지점으로 다시 맞춘다 (odom->base_footprint)
         #   2) 그다음 SLAM 을 재개한다 — 고쳐진 자세에서 다시 매칭하게
         # 반대로 하면 SLAM 이 옛 자세 기준으로 스캔을 받아 더 틀어진다.
-        if self.reset_loc:
+        if self.reset_loc and getattr(self.be, "physical", False):
+            # 실제로 날아왔다 — EKF 는 /odom 을 따라 이미 맞다. 계획 착륙점으로 다시 맞추면
+            # 착지 오차만큼 오히려 틀어진다.
+            self.get_logger().info("  물리 비행 — 위치추정 재설정을 건너뛴다")
+        elif self.reset_loc:
             self._reset_localization(seg.x1, seg.y1, seg.final_yaw)
         if self.pause_slam:
             self._set_slam_paused(False)
