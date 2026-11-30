@@ -2,7 +2,7 @@
 """본실험(반복 실행) 집계 — 배치 폴더를 읽어 결과 보고서(documents/reports/본실험 결과.md)의 표를 찍는다.
 
     python3 benchmark/four_planner_lab/main_experiment_tables.py [배치 폴더]
-    (기본 benchmark/results/batch/main_20261129 — tools/run_batch.py 의 출력)
+    (기본 benchmark/results/batch/main_20261130 — tools/run_batch.py 의 출력)
 
 찍는 것
     1  조건별 성공 수 · 기록 시간 · 에너지 · 거리 · 비행 횟수            runs.csv
@@ -12,7 +12,8 @@
        컨트롤러가 궤적을 못 찾은 실행                                      logs/*.sim.log
     5  같은 궤적을 다른 전력 추정값으로 다시 매긴 에너지                  runs/*.json
     6  물리 비행(backend gz_multicopter)으로 돈 배치만 — 비행마다의 계획 시간과 실제 비행 시간,
-       착지 오차, 경로에서 벗어난 양, 시뮬 로터로 잰 에너지                logs/*.mode_manager.log, runs/*.json
+       착지 오차, 경로에서 벗어난 양, 시뮬 로터로 잰 에너지,
+       넘을 수 없는 장애물까지의 거리와 순항 중 요가 돌아간 양 (접촉 확인)   logs/*.mode_manager.log, runs/*.json
     7  같은 배치만 — 전력 x 실제로 쓴 시간으로 매긴 에너지 (거리로 매긴 값과 나란히)
 
 에너지는 측정이 아니라 모델 값이다 (src/drobot_experiments/drobot_experiments/executed_energy.py).
@@ -30,6 +31,7 @@ from __future__ import annotations
 import collections
 import csv
 import json
+import math
 import re
 import statistics as st
 import sys
@@ -39,7 +41,9 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'src/drobot_experiments/drobot_experiments'))
 import executed_energy as ee  # noqa: E402
 
-MAIN_BATCH = REPO / 'benchmark/results/batch/main_20261129'
+from scenario_defs import SCENARIOS, wall_boxes  # noqa: E402
+
+MAIN_BATCH = REPO / 'benchmark/results/batch/main_20261130'
 PLAN = re.compile(
     r'\[(\d+\.\d+)\] \[planner_server\]: 경로 생성: C=([\d.]+) \(E=([\d.]+)Wh T=([\d.]+)s 전환=(\d+)')
 FAIL = re.compile(r'\[planner_server\]: .*경로를 찾지 못했다 \(([^,)]*)')
@@ -51,6 +55,10 @@ FLY_LAND = re.compile(r'\[gz_multicopter\] 착지 \(([-\d.]+), ([-\d.]+)\) · �
                       r'\(옆 ([\d.]+) m @ t=([\d.]+) s, 뒤처짐 ([-\d.]+) m\) · ([\d.]+) s')
 FLY_ABORT = re.compile(r'\[gz_multicopter\] (중단하고 그 자리에 내렸다|.*제자리 하강)|비행 실패|비행 중 예외')
 ROTOR_ON_W = 20.0            # 시뮬 로터 전력이 이보다 크면 로터가 도는 중으로 본다 (호버 약 480 W)
+# 접촉 확인 — 순항 중(수평으로 이 속도보다 빠를 때) 요는 이륙 방향 그대로여야 한다. 벽에 닿으면 몸체가 돈다
+# (2026-11-30 scn_tall · drone_only: 172°). 착륙점 위에서 착륙 방향으로 돌리는 동안은 거의 서 있어 빠진다.
+CRUISE_SPEED, YAW_CONTACT_DEG = 0.2, 10.0
+BODY_RADIUS_M = 0.30         # 몸체 외접 반경 — 중심이 넘을 수 없는 장애물에 이보다 가까우면 닿는다
 GOAL_WAIT_S = 5.0            # record_run 이 목표를 보내기 전에 기다리는 시간 — 기록 시간에 들어 있다
 # v1 추정 전력 (energy_params_estimated_v1.yaml 머리말): 주행 전체 · 전자장비만 · 비행 전체
 P_DRIVE_W, P_IDLE_W, P_FLY_W = 33.0, 25.0, 1025.0
@@ -89,6 +97,38 @@ def creep_time(odom, goal) -> float:
     return slow
 
 
+def flight_contact(run: dict) -> tuple[float | None, float | None]:
+    """물리 비행 기록에서 (넘을 수 없는 장애물까지의 최소 수평 거리 m, 순항 중 요가 돌아간 최댓값 °).
+
+    넘을 수 없는 장애물 = 맵 정의(scenario_defs)의 벽·상자 가운데 가장 높이 뜬 높이 - 0.2 m 보다 높은 것.
+    높이 기록이 없거나 뜬 적이 없으면 (None, None).
+    """
+    od = run.get('odom') or []
+    if not od or len(od[0]) < 5 or run.get('world') not in SCENARIOS:
+        return None, None
+    air = [k for k, o in enumerate(od) if o[4] > ee.AIRBORNE_Z_M]
+    if not air:
+        return None, None
+    s = SCENARIOS[run['world']]
+    top = max(od[k][4] for k in air)
+    tall = [b for b in wall_boxes(s['size']) + list(s['boxes']) if b[4] > top - 0.2]
+    dmin = min((math.hypot(max(b[0] - od[k][1], 0.0, od[k][1] - b[1]), max(b[2] - od[k][2], 0.0, od[k][2] - b[3]))
+                for k in air for b in tall), default=None)
+    yaw_dev, yaw0, k_prev = 0.0, None, None
+    for k in air:
+        if k_prev is None or k != k_prev + 1:                 # 새 비행의 첫 표본 — 그 비행의 이륙 방향
+            yaw0 = od[k][3]
+        k_prev = k
+        j = min(k + 10, len(od) - 1)
+        dt = od[j][0] - od[k][0]
+        if dt <= 0 or od[j][4] <= ee.AIRBORNE_Z_M:
+            continue
+        if math.dist(od[k][1:3], od[j][1:3]) / dt > CRUISE_SPEED:
+            d = abs(math.atan2(math.sin(od[k][3] - yaw0), math.cos(od[k][3] - yaw0)))
+            yaw_dev = max(yaw_dev, math.degrees(d))
+    return dmin, yaw_dev
+
+
 def load(batch: Path) -> tuple[list[dict], list[str], list[str]]:
     """실행마다 한 줄 — runs.csv 에 로그와 JSON 에서 읽은 것을 붙인다."""
     meta = json.loads((batch / 'batch.json').read_text())
@@ -103,7 +143,8 @@ def load(batch: Path) -> tuple[list[dict], list[str], list[str]]:
                  backend=r.get('flight_backend') or '',
                  air=float(r['air_time_s']) if r.get('air_time_s') else None,
                  sim_wh=float(r['flight_energy_sim_wh']) if r.get('flight_energy_sim_wh') else None,
-                 flights=[], fly_aborts=0, rotor_s=None, e_time=None, e_model_flight=float(r['flight_energy_wh'] or 0))
+                 flights=[], fly_aborts=0, rotor_s=None, e_time=None, e_model_flight=float(r['flight_energy_wh'] or 0),
+                 wall_min=None, yaw_dev=None)
         mlog = batch / 'logs' / f"{w}__{m}__{r['energy']}__r{rep:02d}_a{att}.mode_manager.log"
         if mlog.exists():
             cur = None
@@ -152,6 +193,7 @@ def load(batch: Path) -> tuple[list[dict], list[str], list[str]]:
                 x['creep'] = creep_time(d['odom'], d['goal'])
             for name, pg, pa in POWER_SETS:
                 x['reprice'][name] = ee.energy(d, coefficients(name, pg, pa)).total_wh
+            x['wall_min'], x['yaw_dev'] = flight_contact(d)
             ap = d.get('air_power') or []
             if ap:
                 # 로터가 돈 시간 — 전력 시계열에서. 그 밖의 비행 구간(변신)은 서 있는 시간으로 친다.
@@ -330,6 +372,17 @@ def physical(runs, worlds, planners, cell, oks) -> None:
                   f"뒤 최대 {max(f['along'] for f in fl):.2f} m | 뜬 시간 {ms([x['air'] for x in o if x['air']])} s  "
                   f"로터 {ms([x['sim_wh'] for x in o], 3)} Wh  {ms(pw, 0)} W"
                   + (f"  ! 중단·실패 줄 {ab}" if ab else ''))
+    print(f'  접촉 확인 — 넘을 수 없는 장애물(벽 포함)까지 몸체 중심의 최소 수평 거리 · 순항 중 요가 돌아간 최댓값. '
+          f'{BODY_RADIUS_M:g} m 보다 가깝거나 {YAW_CONTACT_DEG:g}° 넘게 돌면 닿은 것으로 본다')
+    for w in worlds:
+        for m in planners:
+            o = [x for x in oks[(w, m)] if x['wall_min'] is not None]
+            if not o:
+                continue
+            hit = [x for x in o if x['wall_min'] < BODY_RADIUS_M or x['yaw_dev'] > YAW_CONTACT_DEG]
+            print(f"  {w:15s} {m:16s} 최소 거리 {min(x['wall_min'] for x in o):.2f} m (평균 {st.mean(x['wall_min'] for x in o):.2f})  "
+                  f"요 최대 {max(x['yaw_dev'] for x in o):5.1f}°  닿은 실행 {len(hit)}/{len(o)}"
+                  + (' [' + ', '.join(f"r{x['rep']:02d}" for x in hit) + ']' if hit else ''))
     if allf:
         extra = [f['t'] - f['plan_t'] for f in allf]
         print(f"  전체 비행 {len(allf)} 회 — 착지 오차 평균 {st.mean(f['land_err'] for f in allf):.3f} m, 최대 "

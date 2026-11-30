@@ -31,7 +31,7 @@ from matplotlib.transforms import offset_copy  # noqa: E402
 from map_lab import PLANNERS  # noqa: E402  ('rover_only', 'drone_only', 'shortest_hybrid', 'proposed')
 from scenario_defs import MAIN_SET  # noqa: E402
 
-MAIN_BATCH = fc.SIM_RESULTS / 'batch' / 'main_20261129'
+MAIN_BATCH = fc.SIM_RESULTS / 'batch' / 'main_20261130'
 LABEL = {'rover_only': 'rover only', 'drone_only': 'drone only', 'shortest_hybrid': 'shortest hybrid',
          'proposed': 'proposed'}
 COLOR = {'rover_only': C_GROUND, 'drone_only': C_AIR, 'shortest_hybrid': C_SHORT, 'proposed': C_PROP}

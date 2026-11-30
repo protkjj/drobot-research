@@ -42,7 +42,7 @@ from scenario_defs import FIRST_SET, MAIN_SET, SCENARIOS, WALL_H, WALL_T, wall_b
 SET = 'estimated_v1'
 ORDER = ('scn_open', 'scn_short_detour', 'scn_blocked', 'scn_mixed', 'scn_tall', 'scn_loop')   # 그림에 놓는 순서
 ORDER_MAIN = ('scn_open', 'scn_detour', 'scn_blocked', 'scn_mixed_wide', 'scn_tall', 'scn_loop')   # 본실험 맵
-MAIN_BATCH = fc.SIM_RESULTS / 'batch' / 'main_20261129'
+MAIN_BATCH = fc.SIM_RESULTS / 'batch' / 'main_20261130'
 PAD = 0.45                # 방 둘레에 두는 여백 (m)
 JUMP_MIN = 0.5            # 이보다 크게 한 번에 뛰면 비행 (주행 표본 간격은 1 cm 안쪽)
 AIRBORNE_Z = 0.05         # 물리 비행 기록에서 높이가 이보다 크면 떠 있는 것 (executed_energy.AIRBORNE_Z_M 과 같다)

@@ -556,6 +556,11 @@ nohup python3 tools/run_batch.py \
   에너지 칸은 여전히 v1 세트의 모델 값이다. 시뮬 로터로 잰 값은 `flight_energy_sim_wh` 칸에 따로 남고 섞지 않는다.
 - 도는 동안 이 머신에서 `./sync.sh` 를 따로 돌리지 않는다 (3-E 위 주의). 멈추려면
   `pkill -TERM -f run_batch.py` — 여기까지 집계하고 시뮬을 끈 뒤 끝난다.
+- 결과 (2026-11-30 12:34 ~ 18:57, 코드 `22b3348`): 240 회 중 220 회 성공. 중단 20 회는 모두 지상 길이 없는 두 맵의
+  로버 only 다. 기동 실패로 다시 돌린 실행 3 건, 끝내 못 돌린 실행 0 건. 비행 150 회 모두 착지 오차 0.01 m,
+  넘을 수 없는 장애물에 닿은 비행 0 회. 표와 해석은 `documents/reports/본실험 결과.md`.
+- 표와 그림: `python3 benchmark/four_planner_lab/main_experiment_tables.py` (배치 폴더를 주지 않으면 이 배치),
+  `plot_main_experiment.py` · `plot_scenario_maps.py main` · `plot_flight_profile.py`.
 - 첫 본실험(2026-11-29, `main_20261129`)은 운동학 재생에 전역 지도가 센서 입력을 받는 설정이었다:
   `--flight-backend` 와 `--launch-args` 없이 같은 명령. 결과와 다시 돌린 이유는 `documents/reports/본실험 결과.md`.
 
@@ -656,8 +661,9 @@ DROBOT_ENERGY=estimated_v1 DROBOT_FLIGHT_BACKEND=gz_multicopter \
 - 확인 (2026-11-30, 두 설정을 같이 켜고 24 조건 1 회씩, 그 뒤 `scn_tall` · 드론 only 3 회와 `scn_blocked` · 제안 1 회):
   성공·실패와 비행 횟수가 첫 본실험과 같다. 비행 19 회 모두 착지 오차 0.01 m, 계획보다 평균 3.2 s (2.7~3.9 s) 더 걸렸다.
   기록: `benchmark/results/batch/physical_check_20261130/`.
+  본실험 240 회(비행 150 회)에서도 같았다 — 착지 오차 0.01 m, 계획보다 3.2 s (2.7~3.9 s), 중단된 비행 0 회.
 - 물리 비행에서만 드러난 것 하나: 넘을 수 없는 벽 옆을 도는 비행 경로(`scn_tall` · 드론 only)가 벽 모서리에서
-  0.09 m 를 지나 몸체가 벽에 닿았다. 스무딩이 몸체 반경을 보지 않던 것이라 고쳤다 (5 절 표). 고친 뒤 0.34 m.
+  0.09 m 를 지나 몸체가 벽에 닿았다. 스무딩이 몸체 반경을 보지 않던 것이라 고쳤다 (5 절 표). 고친 뒤 0.34 m, 본실험의 10 회는 모두 0.35 m.
 
 ---
 
