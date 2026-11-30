@@ -274,6 +274,13 @@ local_costmap:
           max_slope_angle: 15.0
           max_roughness: 0.03
           max_step_height: 0.05
+          # 짧은 턱은 경사로 보지 않는다 (2026-11-30, documents/REQUIREMENTS_TRACE.md F-1).
+          # 3x3 평면 경사는 수직 턱 h 를 atan(h / 0.1 m) 로 읽어, 넘는다고 해 둔 5 cm(max_step_height)가
+          # 아니라 2.7 cm 턱부터 15° 를 넘겨 막았다. 그래서 둘레 이 반경(m) 안에서 max_step_height 이하만
+          # 오르는 곳에는 경사 규칙을 적용하지 않고 단차 규칙만 본다. 반경은 바퀴 축간 거리(0.234 m)다 —
+          # 앞뒤로 축간 거리 안에 다른 단이 없어야 몸체가 턱 하나만큼만 기운다 (디딤판이 그보다 짧은
+          # 계단은 막힌다). 15° 넘는 경사는 0.5 m 에서 13 cm 넘게 올라 그대로 막힌다. 0 이면 끔 (예전 규칙).
+          step_span: 0.25
         cost_values:
           free: 0
           rover_traversable: 100
@@ -366,6 +373,20 @@ local_costmap:
           positions: [0.0, 0.0, 0.0, 0.0]     # transform_manager 의 로버 목표각
           tolerance: 0.1
           topic: "/joint_states"
+        # 몸체가 수평일 때만 센서 점을 넣는다 (2026-11-30).
+        # 턱을 넘는 동안 몸체가 기운다 (2 cm 문턱에서 ±4.9°, 1.6 s). TF 는 EKF two_d_mode 라 그걸 모르고,
+        # 그동안의 카메라 점은 앞쪽 바닥을 -0.19 ~ +0.17 m 로 옮겨 놓았다. 높이 통계는 쌓이기만 하므로
+        # 지역 지도에서 로봇 앞이 '거칠다 · 높다' 로 막혀, 턱을 넘자마자 30 s 씩 섰다 (복구가 지도를 지울 때까지).
+        # 센서 한 장을 찍은 시각 앞뒤 window (s) 안에 max_tilt (도) 를 넘은 표본이 있으면 그 장을 버린다 —
+        # 그동안 지도는 직전 그대로다. 1° 면 2 m 앞에서 3.5 cm 다.
+        # 기울기는 자세가 실린 토픽에서 읽는다. 시뮬의 /odom 은 Gazebo 가 낸 실제 자세라 기울기가 들어 있다
+        # (OdometryPublisher dimensions 3). scn_* 월드에는 IMU 시스템이 없어 /imu 가 나오지 않는다.
+        # 실물에서는 IMU 자세를 imu_topic 에 넣는다. 둘 다 비우면 끈다.
+        level_gate:
+          imu_topic: ""
+          odom_topic: "/odom"
+          max_tilt: 1.0
+          window: 0.15
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         cost_scaling_factor: 3.0      # 높을수록 lethal 근처만 고비용
@@ -467,6 +488,13 @@ global_costmap:
           max_slope_angle: 15.0
           max_roughness: 0.03
           max_step_height: 0.05
+          # 짧은 턱은 경사로 보지 않는다 (2026-11-30, documents/REQUIREMENTS_TRACE.md F-1).
+          # 3x3 평면 경사는 수직 턱 h 를 atan(h / 0.1 m) 로 읽어, 넘는다고 해 둔 5 cm(max_step_height)가
+          # 아니라 2.7 cm 턱부터 15° 를 넘겨 막았다. 그래서 둘레 이 반경(m) 안에서 max_step_height 이하만
+          # 오르는 곳에는 경사 규칙을 적용하지 않고 단차 규칙만 본다. 반경은 바퀴 축간 거리(0.234 m)다 —
+          # 앞뒤로 축간 거리 안에 다른 단이 없어야 몸체가 턱 하나만큼만 기운다 (디딤판이 그보다 짧은
+          # 계단은 막힌다). 15° 넘는 경사는 0.5 m 에서 13 cm 넘게 올라 그대로 막힌다. 0 이면 끔 (예전 규칙).
+          step_span: 0.25
         cost_values:
           free: 0
           rover_traversable: 100
@@ -553,6 +581,20 @@ global_costmap:
           positions: [0.0, 0.0, 0.0, 0.0]     # transform_manager 의 로버 목표각
           tolerance: 0.1
           topic: "/joint_states"
+        # 몸체가 수평일 때만 센서 점을 넣는다 (2026-11-30).
+        # 턱을 넘는 동안 몸체가 기운다 (2 cm 문턱에서 ±4.9°, 1.6 s). TF 는 EKF two_d_mode 라 그걸 모르고,
+        # 그동안의 카메라 점은 앞쪽 바닥을 -0.19 ~ +0.17 m 로 옮겨 놓았다. 높이 통계는 쌓이기만 하므로
+        # 지역 지도에서 로봇 앞이 '거칠다 · 높다' 로 막혀, 턱을 넘자마자 30 s 씩 섰다 (복구가 지도를 지울 때까지).
+        # 센서 한 장을 찍은 시각 앞뒤 window (s) 안에 max_tilt (도) 를 넘은 표본이 있으면 그 장을 버린다 —
+        # 그동안 지도는 직전 그대로다. 1° 면 2 m 앞에서 3.5 cm 다.
+        # 기울기는 자세가 실린 토픽에서 읽는다. 시뮬의 /odom 은 Gazebo 가 낸 실제 자세라 기울기가 들어 있다
+        # (OdometryPublisher dimensions 3). scn_* 월드에는 IMU 시스템이 없어 /imu 가 나오지 않는다.
+        # 실물에서는 IMU 자세를 imu_topic 에 넣는다. 둘 다 비우면 끈다.
+        level_gate:
+          imu_topic: ""
+          odom_topic: "/odom"
+          max_tilt: 1.0
+          window: 0.15
 
       # 실제 높이 (drobot_costmap_2_5d::ElevationHeightLayer) — 2026-11-20
       # elevation_layer 가 잰 높이를 1 cm 단위로 담는다 (255 = 모름). master 는 건드리지 않는다.

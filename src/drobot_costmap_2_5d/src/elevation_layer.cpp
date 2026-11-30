@@ -75,6 +75,47 @@ double maxJointDeviation(
   return worst;
 }
 
+double tiltFromQuaternion(double x, double y, double z, double w)
+{
+  // 몸체 z 축의 전역 z 성분 = 1 - 2 (x^2 + y^2). 정규화가 덜 된 쿼터니언도 받는다.
+  const double n2 = x * x + y * y + z * z + w * w;
+  if (n2 < 1e-12) {return 0.0;}
+  const double cz = 1.0 - 2.0 * (x * x + y * y) / n2;
+  return std::acos(std::clamp(cz, -1.0, 1.0));
+}
+
+void TiltHistory::add(double t, double tilt_rad)
+{
+  if (!samples_.empty() && t < samples_.back().first - 1.0) {
+    samples_.clear();
+  }
+  if (!samples_.empty() && t < samples_.back().first) {
+    return;   // 순서가 조금 뒤바뀐 표본 — 버린다 (오름차순 유지)
+  }
+  samples_.emplace_back(t, tilt_rad);
+  while (!samples_.empty() && samples_.front().first < t - kKeepSec) {
+    samples_.pop_front();
+  }
+}
+
+double TiltHistory::maxAround(double t, double window) const
+{
+  double worst = -1.0;
+  for (auto it = samples_.rbegin(); it != samples_.rend(); ++it) {
+    if (it->first > t + window) {continue;}
+    if (it->first < t - window) {break;}
+    worst = std::max(worst, it->second);
+  }
+  return worst;
+}
+
+bool slopeBlocks(double slope_deg, double rise, double max_slope_deg, double max_step)
+{
+  if (slope_deg <= max_slope_deg) {return false;}
+  // 재지 않았으면(꺼짐) 예전 규칙 — 경사만 본다
+  return rise < 0.0 || rise > max_step + kStepEps;
+}
+
 
 // ---------------------------------------------------------------------------
 // 초기화
@@ -113,6 +154,7 @@ void ElevationLayer::onInitialize()
   max_slope_deg_ = getParam(node, p + "traversability.max_slope_angle", max_slope_deg_);
   max_roughness_ = getParam(node, p + "traversability.max_roughness", max_roughness_);
   max_step_height_ = getParam(node, p + "traversability.max_step_height", max_step_height_);
+  step_span_ = getParam(node, p + "traversability.step_span", step_span_);
 
   // cost 값 (int로 읽어 캐스팅)
   cost_free_ = static_cast<unsigned char>(getParam(node, p + "cost_values.free", 0));
@@ -146,6 +188,11 @@ void ElevationLayer::onInitialize()
   rover_tolerance_ = getParam(node, p + "rover_pose.tolerance", rover_tolerance_);
   joint_states_topic_ = getParam(node, p + "rover_pose.topic", joint_states_topic_);
 
+  imu_topic_ = getParam(node, p + "level_gate.imu_topic", std::string{});
+  tilt_odom_topic_ = getParam(node, p + "level_gate.odom_topic", std::string{});
+  max_tilt_rad_ = getParam(node, p + "level_gate.max_tilt", 1.0) * M_PI / 180.0;
+  tilt_window_ = getParam(node, p + "level_gate.window", tilt_window_);
+
   // 자체 격자(costmap_)에서 '아직 못 본 칸'의 값.
   // Costmap2D 기본 생성자는 default_value_ 를 초기화하지 않아서 (nav2 jazzy),
   // 그대로 두면 resizeMap/resetMaps 가 미정의 값으로 격자를 채운다.
@@ -155,6 +202,9 @@ void ElevationLayer::onInitialize()
   default_value_ = NO_INFORMATION;
 
   matchSize();
+  // 해상도는 matchSize() 뒤에 정해진다
+  step_span_cells_ = step_span_ > 0.0 ?
+    std::max(1, static_cast<int>(std::lround(step_span_ / resolution_))) : 0;
   // matchSize() 가 cells_ 를 만든 뒤에 심어야 한다.
   if (!prior_map_.empty()) {
     loadPriorMap(prior_map_);
@@ -184,6 +234,22 @@ void ElevationLayer::onInitialize()
       "ElevationLayer: 팔이 로버 자세(오차 <= %.2f rad, 관절 %zu 개)일 때만 "
       "카메라 높이를 넣는다", rover_tolerance_, rover_joints_.size());
   }
+  if (!imu_topic_.empty()) {
+    imu_sub_ = node->create_subscription<sensor_msgs::msg::Imu>(
+      imu_topic_, sensor_qos,
+      std::bind(&ElevationLayer::imuCallback, this, std::placeholders::_1));
+  }
+  if (!tilt_odom_topic_.empty()) {
+    tilt_odom_sub_ = node->create_subscription<nav_msgs::msg::Odometry>(
+      tilt_odom_topic_, sensor_qos,
+      std::bind(&ElevationLayer::tiltOdomCallback, this, std::placeholders::_1));
+  }
+  if (!imu_topic_.empty() || !tilt_odom_topic_.empty()) {
+    RCLCPP_INFO(
+      logger_,
+      "ElevationLayer: 몸체가 수평(기울기 <= %.1f도, '%s' '%s')일 때만 센서 점을 넣는다",
+      max_tilt_rad_ * 180.0 / M_PI, imu_topic_.c_str(), tilt_odom_topic_.c_str());
+  }
   if (publish_elevation_) {
     elevation_pub_ = node->create_publisher<nav_msgs::msg::OccupancyGrid>(
       name_ + "/elevation_grid", rclcpp::QoS(1).transient_local());
@@ -195,6 +261,22 @@ void ElevationLayer::onInitialize()
     "경사<=%.1f도, 거칠기<=%.3fm, 단차<=%.3fm",
     name_.c_str(), rover_traversable_max_, fly_over_max_, ceiling_height_,
     max_slope_deg_, max_roughness_, max_step_height_);
+
+  if (step_span_cells_ > 0) {
+    const double span_m = 2.0 * step_span_cells_ * resolution_;
+    RCLCPP_INFO(
+      logger_,
+      "ElevationLayer '%s': 둘레 %.2f m 안에서 %.3f m 이하만 오르는 곳은 경사가 아니라 턱으로 본다",
+      name_.c_str(), span_m, max_step_height_);
+    if (span_m * std::tan(max_slope_deg_ * M_PI / 180.0) <= max_step_height_) {
+      RCLCPP_WARN(
+        logger_,
+        "step_span 이 짧다: %.2f m 를 %.1f도로 올라도 %.3f m 라 max_step_height(%.3f m) 이하다 — "
+        "한계보다 가파른 경사도 턱으로 보고 지나간다.",
+        span_m, max_slope_deg_, span_m * std::tan(max_slope_deg_ * M_PI / 180.0),
+        max_step_height_);
+    }
+  }
 
   // 설정 검증 — 조용히 잘못 동작하는 것보다 경고가 낫다
   if (rover_traversable_max_ >= fly_over_max_) {
@@ -417,6 +499,34 @@ void ElevationLayer::pointCloudCallback(sensor_msgs::msg::PointCloud2::ConstShar
   if (!enabled_) {return;}
   // 변신 중이거나 팔이 덜 돌아왔으면 버린다 (rover_joints_ 주석)
   if (!rover_pose_ok_.load()) {return;}
+  // 몸체가 기울어 있었으면 버린다 — TF 에 기울기가 없어 높이가 틀리게 옮겨진다 (TiltHistory 주석)
+  {
+    double worst_deg = 0.0;
+    const bool tilted = tiltedAt(rclcpp::Time(msg->header.stamp), &worst_deg);
+    const double now_s = rclcpp::Time(msg->header.stamp).seconds();
+    if (tilted != was_tilted_.exchange(tilted)) {
+      if (tilted) {
+        tilted_since_ = now_s;
+        RCLCPP_INFO(
+          logger_, "ElevationLayer '%s': 몸체가 기울었다 (%.1f도) — 센서 높이 반영 멈춤",
+          name_.c_str(), worst_deg);
+      } else {
+        RCLCPP_INFO(logger_, "ElevationLayer '%s': 몸체 수평 — 센서 높이 반영 재개", name_.c_str());
+      }
+    }
+    if (tilted) {
+      // 턱은 1~2 s 면 넘는다. 오래 기울어 있으면 경사 위에 서 있거나 한계가 너무 낮은 것이다 —
+      // 그동안 이 레이어는 새로 보지 못하므로 조용히 넘어가지 않는다.
+      if (now_s - tilted_since_ > kTiltWarnSec) {
+        RCLCPP_WARN_THROTTLE(
+          logger_, *clock_, 10000,
+          "ElevationLayer '%s': 몸체가 %.0f s 째 기울어 있다 (%.1f도 > %.1f도) — 센서 높이가 "
+          "들어오지 않는다. 경사 위라면 정상이고, 평지라면 level_gate.max_tilt 를 볼 것.",
+          name_.c_str(), now_s - tilted_since_, worst_deg, max_tilt_rad_ * 180.0 / M_PI);
+      }
+      return;
+    }
+  }
 
   // 센서 프레임(예: camera)의 점을 costmap 전역 프레임(map)으로 옮긴다.
   // 이 변환이 없으면 로봇이 움직여도 높이가 항상 같은 자리에 쌓여
@@ -515,9 +625,42 @@ void ElevationLayer::jointStateCallback(sensor_msgs::msg::JointState::ConstShare
 }
 
 
+void ElevationLayer::imuCallback(sensor_msgs::msg::Imu::ConstSharedPtr msg)
+{
+  const auto & q = msg->orientation;
+  const double tilt = tiltFromQuaternion(q.x, q.y, q.z, q.w);
+  std::lock_guard<std::mutex> lock(tilt_mutex_);
+  tilt_.add(rclcpp::Time(msg->header.stamp).seconds(), tilt);
+}
+
+
+void ElevationLayer::tiltOdomCallback(nav_msgs::msg::Odometry::ConstSharedPtr msg)
+{
+  const auto & q = msg->pose.pose.orientation;
+  const double tilt = tiltFromQuaternion(q.x, q.y, q.z, q.w);
+  std::lock_guard<std::mutex> lock(tilt_mutex_);
+  tilt_.add(rclcpp::Time(msg->header.stamp).seconds(), tilt);
+}
+
+
+bool ElevationLayer::tiltedAt(const rclcpp::Time & stamp, double * worst_deg) const
+{
+  if (imu_topic_.empty() && tilt_odom_topic_.empty()) {return false;}
+  double worst;
+  {
+    std::lock_guard<std::mutex> lock(tilt_mutex_);
+    worst = tilt_.maxAround(stamp.seconds(), tilt_window_);
+  }
+  if (worst_deg != nullptr) {*worst_deg = std::max(0.0, worst) * 180.0 / M_PI;}
+  return worst > max_tilt_rad_;
+}
+
+
 void ElevationLayer::laserScanCallback(sensor_msgs::msg::LaserScan::ConstSharedPtr msg)
 {
   if (!enabled_) {return;}
+  // 기울어 있으면 스캔 평면이 바닥을 긁는다 — 그 반사를 '뭔가 있다' 로 남기지 않는다
+  if (tiltedAt(rclcpp::Time(msg->header.stamp))) {return;}
 
   // 2D LiDAR 는 높이 정보가 없다. 스캔 평면에 장애물이 있다는 사실만 반영한다.
   // 정확한 높이는 RGB-D 쪽이 담당.
@@ -688,6 +831,38 @@ double ElevationLayer::maxStepHeight(unsigned int mx, unsigned int my) const
 }
 
 
+double ElevationLayer::localRise(unsigned int mx, unsigned int my) const
+{
+  const int r = step_span_cells_;
+  bool any = false;
+  float lo = 0.0f, hi = 0.0f;
+  for (int dy = -r; dy <= r; ++dy) {
+    for (int dx = -r; dx <= r; ++dx) {
+      const int nx = static_cast<int>(mx) + dx;
+      const int ny = static_cast<int>(my) + dy;
+      if (nx < 0 || ny < 0 ||
+        nx >= static_cast<int>(size_x_) || ny >= static_cast<int>(size_y_))
+      {
+        continue;
+      }
+      const auto & o = cells_[cellIndex(nx, ny)];
+      if (!o.observed) {continue;}
+      // 장애물 이웃은 자기 높이로 따로 판정된다 (경사 · 단차 규칙과 같은 이유)
+      const float m = o.mean();
+      if (m > rover_traversable_max_) {continue;}
+      if (!any) {
+        lo = hi = m;
+        any = true;
+      } else {
+        lo = std::min(lo, m);
+        hi = std::max(hi, m);
+      }
+    }
+  }
+  return any ? static_cast<double>(hi - lo) : 0.0;
+}
+
+
 unsigned char ElevationLayer::classify(unsigned int mx, unsigned int my) const
 {
   const auto & c = cells_[cellIndex(mx, my)];
@@ -747,8 +922,11 @@ unsigned char ElevationLayer::classify(unsigned int mx, unsigned int my) const
     const double slope = localSlopeDeg(mx, my);
     const double rough = c.stddev();
     const double step = maxStepHeight(mx, my);
+    // 짧은 턱은 경사로 보지 않는다 — 단차 규칙이 따로 본다 (slopeBlocks 주석)
+    const bool too_steep = slope > max_slope_deg_ && slopeBlocks(
+      slope, step_span_cells_ > 0 ? localRise(mx, my) : -1.0, max_slope_deg_, max_step_height_);
 
-    if (slope > max_slope_deg_ || rough > max_roughness_ || step > max_step_height_) {
+    if (too_steep || rough > max_roughness_ || step > max_step_height_ + kStepEps) {
       // 주행은 불가하지만 높이가 낮으므로 비행으로는 넘을 수 있다
       return flyover_or_block();
     }
