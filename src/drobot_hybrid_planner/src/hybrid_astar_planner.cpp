@@ -698,10 +698,12 @@ bool HybridAStarPlanner::segmentOk(const Waypoint & a, const Waypoint & b) const
       if (!spec_->groundOk(mx, my)) {return false;}
     } else {
       const double z = a.z + (b.z - a.z) * t;
-      const double h = spec_->terrain(mx, my);
-      if (!spec_->airObservedOk(mx, my)) {return false;}   // 스무딩 지름길도 같은 규칙
-      if (z < h + energy_.minFlightClearance() - 1e-9) {return false;}
-      if (z > spec_->zMax() + 1e-9) {return false;}
+      // 탐색(airOkAt)과 같은 판정을 쓴다 — 관측 여부, 몸체 반경 안의 최대 높이, 천장.
+      // 예전에는 여기서 중심 칸의 높이(terrain)만 봤다. 탐색은 몸체 반경(air_body_radius 0.35 m)을
+      // 지켜 벽에서 떨어져 가는데, 스무딩의 직선 지름길이 그 모서리를 다시 잘라 넘을 수 없는 벽
+      // 한 칸 옆으로 지났다 (2026-11-30 scn_tall · drone_only: 3 m 벽 모서리에서 0.09 m.
+      // 물리 비행에서 몸체가 벽에 닿아 170° 돌았다. 운동학 재생에서는 드러나지 않았다).
+      if (!spec_->airOkAtZ(mx, my, z)) {return false;}
     }
   }
   return true;

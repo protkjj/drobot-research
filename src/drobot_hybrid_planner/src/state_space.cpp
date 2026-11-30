@@ -451,12 +451,17 @@ bool ProblemSpec::airObservedOk(unsigned int mx, unsigned int my) const
 
 bool ProblemSpec::airOkAt(unsigned int mx, unsigned int my, uint8_t level) const
 {
-  if (!inBounds(mx, my)) {return false;}
   if (level >= air_levels_.size()) {return false;}
+  return airOkAtZ(mx, my, air_levels_[level]);
+}
+
+bool ProblemSpec::airOkAtZ(unsigned int mx, unsigned int my, double z) const
+{
+  if (!inBounds(mx, my)) {return false;}
   // 미관측 칸은 높이 0(평지)으로 읽혀, 그 위로 가장 낮은 고도가 나왔다.
   // 실제로는 못 본 장애물이 있을 수 있다 — 높이를 모르면 날지 않는다.
   if (!airObservedOk(mx, my)) {return false;}
-  const double z = air_levels_[level];
+  // 높이는 몸체 반경 안의 최댓값이다 (airTerrain). 중심 칸만 보면 넘을 수 없는 벽 바로 옆을 지난다.
   const double h = airTerrain(mx, my);
   return z >= h + model_->minFlightClearance() - 1e-9 && z <= z_max_ + 1e-9;
 }

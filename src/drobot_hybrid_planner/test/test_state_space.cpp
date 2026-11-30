@@ -1077,6 +1077,37 @@ TEST_F(LayerHeightTest, AirBodyKeepsAwayFromTallObstacle)
   EXPECT_NEAR(body.levelZ(static_cast<uint8_t>(lf)), 0.80, 1e-9);
 }
 
+TEST_F(LayerHeightTest, AirCheckByAltitudeMatchesLevelsAndBodyRadius)
+{
+  // airOkAtZ 는 airOkAt 과 같은 판정을 고도 값으로 받는다 — 스무딩의 직선 지름길이 쓴다.
+  // 2026-11-30 scn_tall · drone_only: 스무딩이 중심 칸의 높이만 봐서, 탐색이 몸체 반경만큼
+  // 떨어뜨려 놓은 비행 경로를 넘을 수 없는 벽 한 칸 옆(0.09 m)으로 다시 당겼다.
+  setWallHeight(1.00);
+  const unsigned int near = kWallX - 5;   // 0.25 m 옆 — 몸체 반경 0.35 m 안
+  const unsigned int far = kWallX - 8;    // 0.40 m 옆 — 밖
+  const ProblemSpec center = makeHeightSpec(0.10, false, 0.0);
+  const ProblemSpec body = makeHeightSpec(0.10, false, 0.35);
+  const double need = 1.00 + model_.minFlightClearance();
+
+  EXPECT_TRUE(center.airOkAtZ(near, kMidY, 0.80)) << "중심 칸만 보면 0.8 m 로 지난다";
+  EXPECT_FALSE(body.airOkAtZ(near, kMidY, 0.80)) << "몸체 반경 안에 1.0 m 벽이 있다";
+  EXPECT_FALSE(body.airOkAtZ(near, kMidY, need - 0.05));
+  EXPECT_TRUE(body.airOkAtZ(near, kMidY, need));
+  EXPECT_TRUE(body.airOkAtZ(far, kMidY, 0.80)) << "반경 밖이면 낮게 날아도 된다";
+  EXPECT_FALSE(body.airOkAtZ(far, kMidY, body.zMax() + 0.05)) << "천장 여유를 넘는 고도";
+  EXPECT_FALSE(body.airOkAtZ(kNx, kMidY, 0.80)) << "지도 밖";
+
+  // 후보 고도마다 airOkAt 과 같은 답
+  for (const unsigned int mx : {near, far, kWallX}) {
+    for (size_t lv = 0; lv < body.airLevels().size(); ++lv) {
+      EXPECT_EQ(
+        body.airOkAt(mx, kMidY, static_cast<uint8_t>(lv)),
+        body.airOkAtZ(mx, kMidY, body.levelZ(static_cast<uint8_t>(lv))))
+        << "mx " << mx << " level " << lv;
+    }
+  }
+}
+
 TEST_F(LayerHeightTest, AirBodyCannotSkimLethalWall)
 {
   // LETHAL(벽) 옆 반경 안 칸은 어떤 고도로도 날 수 없다
