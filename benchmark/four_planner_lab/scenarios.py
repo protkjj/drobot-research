@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import map_lab as L  # noqa: E402
 
-from scenario_defs import SCENARIOS, WALL_T  # noqa: E402
+from scenario_defs import LADDER_SET, SCENARIOS, WALL_T  # noqa: E402
 
 
 def scenario(name: str):
@@ -24,7 +24,8 @@ def scenario(name: str):
     return L.make_map(w, h, s['boxes'], s['start'], s['goal'], name=name, wall=WALL_T), s['desc']
 
 
-NAMES = list(SCENARIOS)
+# 우회 사다리(scn_ladder_*)는 손익분기 측정용이라 네 방식 비교에서 뺀다
+NAMES = [n for n in SCENARIOS if n not in LADDER_SET]
 
 
 def model_for(setname: str):
