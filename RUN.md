@@ -545,6 +545,25 @@ nohup python3 tools/run_batch.py \
 - 도는 동안 이 머신에서 `./sync.sh` 를 따로 돌리지 않는다 (3-E 위 주의). 멈추려면
   `pkill -TERM -f run_batch.py` — 여기까지 집계하고 시뮬을 끈 뒤 끝난다.
 
+### 가중치만 바꿔 보기 (2026-11-30)
+
+launch 인자 `w_energy:=` · `w_time:=` · `w_switch:=` 가 세트 파일의 비용 가중치를 덮어쓴다 (비우면 세트 값).
+launch 첫머리에 `+ {...cost_weights.w_energy: ...}` 가, 플래너 로그에 `EnergyModel: wE=... wS=... wT=...` 가 찍힌다.
+
+```bash
+ros2 launch drobot_bringup navigation.launch.py world:=scn_loop planner:=proposed energy:=estimated_v1 \
+  w_energy:=0.60 w_time:=0.20 robot_model:=mesh use_prior_map:=true slam:=false
+```
+
+시뮬 없이 경계를 찾을 때 (가중치 쌍 `w_energy:w_time`, w_switch 는 세트 값):
+
+```bash
+WORLDS="scn_loop" SETS="estimated_v1" WEIGHTS=keep TRADES="0.60:0.20 0.47:0.33 0.45:0.35 0.39:0.41" \
+  START="11 1.5" GOAL="16 1.5" TIMEOUT=20 tools/planner_sensitivity.sh
+```
+
+`scn_loop` 은 w_time 0.33~0.35 에서 지상 → 비행으로 뒤집힌다 (REQUIREMENTS_TRACE F-10).
+
 ## 3-F. 비교 대상 — 같은 플래너에 제한만 건다 (2026-11-29)
 
 네 방식을 견줄 때 비교 대상은 다른 플래너가 아니라 **제안 방식과 같은 플래너(GridBased)에 값 한두 개를 덮어쓴 것**이다.
