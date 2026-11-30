@@ -19,6 +19,8 @@
 #     WORLDS="medium_corridor" START="1.5 7.0" GOAL="20.5 2.0" WEIGHTS="1.0" tools/planner_sensitivity.sh
 #     WORLDS="scn_detour" SETS="estimated_v1" WEIGHTS=keep START="1 2" GOAL="19 2" tools/planner_sensitivity.sh
 #     # 에너지·시간 가중치 쌍(w_energy:w_time)을 바꿔 가며 — w_switch 는 세트 값 그대로
+#     # 세트의 에너지 값도 덮어쓸 수 있다 (energy_model 아래 경로):
+#     #   OVERRIDES="air_mode.energy_per_meter=0.9167 mode_switch.takeoff_energy=2.292"
 #     WORLDS="scn_loop" SETS="estimated_v1" WEIGHTS=keep TRADES="0.8:0.0 0.6:0.2 0.39:0.41" \
 #       START="11 1.5" GOAL="16 1.5" tools/planner_sensitivity.sh
 #
@@ -36,6 +38,8 @@ read -r GX GY <<< "$GOAL"
 SYAW=$(python3 -c "import math; print(math.atan2($GY - $SY, $GX - $SX))")
 TIMEOUT=${TIMEOUT:-}   # 비우면 nav2 yaml 의 planner timeout 그대로
 TRADES=${TRADES:-keep}  # "w_energy:w_time ..." — keep 이면 세트 값 그대로
+# 세트 파일 값 덮어쓰기 — "energy_model 아래 경로=값 ..." (예: air_mode.energy_per_meter=0.9167)
+OVERRIDES=${OVERRIDES:-}
 WORK=$(mktemp -d)
 OUT=$REPO/dumps/sensitivity_$(date +%Y%m%d_%H%M%S).tsv
 mkdir -p "$REPO/dumps"
@@ -68,6 +72,24 @@ for W in $WORLDS; do for E in $SETS; do for CW0 in $WEIGHTS; do for TR in $TRADE
   if ! grep -q "clearance_weight: $CW " "$P"; then echo "가중치 치환 실패: $SRC" >&2; exit 1; fi
   if [ "$TR" != keep ]; then
     sed -i -e "s#^\(        w_energy:\) [0-9.]*#\1 ${TR%%:*}#" -e "s#^\(        w_time:\) [0-9.]*#\1 ${TR##*:}#" "$P"
+  fi
+  if [ -n "$OVERRIDES" ]; then
+    python3 - "$P" $OVERRIDES <<'PY' || { echo "OVERRIDES 적용 실패" >&2; exit 1; }
+import sys, yaml
+path, kvs = sys.argv[1], sys.argv[2:]
+d = yaml.safe_load(open(path))
+em = d["planner_server"]["ros__parameters"]["energy_model"]
+for kv in kvs:
+    key, val = kv.split("=", 1)
+    node = em
+    *parents, leaf = key.split(".")
+    for k in parents:
+        node = node[k]
+    if leaf not in node:
+        sys.exit(f"없는 키: energy_model.{key}")
+    node[leaf] = type(node[leaf])(val)
+yaml.safe_dump(d, open(path, "w"), allow_unicode=True, sort_keys=False)
+PY
   fi
   TRL=$(grep -oP '^        w_energy: \K[0-9.]+' "$P" | head -1):$(grep -oP '^        w_time: \K[0-9.]+' "$P" | head -1)
 
