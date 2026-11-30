@@ -139,6 +139,7 @@ docker exec -it drobot_ros2 bash -lc '
 속도 명령 N개 · 최대 전진 X m/s · 회전만 Y% · 정지 Z%
 전환 계획 N점 (계획 N건 중 N건에 전환점 있음)
 실제 수행 이륙 N회 · 상태 전이 GROUND -> TAKING_OFF -> ...
+비행 백엔드 sim / gz_multicopter (· 시뮬 로터 에너지 X Wh — 물리 비행일 때)
 결과 succeeded / aborted / timeout
 모델 에너지 [derived] 지상 X Wh (N m) · 비행 Y Wh (N회, N m @ 고도) · 합 Z Wh  (측정 아님)
 요약 추가 -> /app/data/trial_summary.csv
@@ -152,8 +153,13 @@ mode_manager 가 한 것이다. 둘이 어긋나면 그 자체가 결과다.
 (`energy_params*.yaml`)을 계획이 아니라 **실제로 간 궤적**에 적용한 값이다.
 
 - 지상 = 주행 Wh/m × odom 누적 길이 (비행으로 건너뛴 거리는 뺀다)
-- 비행 = 실제로 수행한 비행마다 이륙 + 착륙 + 고도 항 × 2 + 비행 Wh/m × 뛴 거리.
+- 비행 = 실제로 수행한 비행마다 이륙 + 착륙 + 고도 항 × 2 + 비행 Wh/m × 비행 거리.
   **이륙하지 않았으면 0 이다** — 계획에 비행이 스쳐 갔어도 (예전에는 그 계획값이 찍혔다).
+  비행 거리는 운동학 재생에서는 한 번에 뛴 거리, 물리 비행(3-G)에서는 떠 있는 동안 실제로 난 수평 경로의 길이다.
+- **기록은 로봇이 지상 모드로 돌아와야 끝난다** (2026-11-30). 물리 비행에서는 로봇이 목표 위에 오는 순간
+  Nav2 가 성공을 낸다 — 아직 0.8 m 위에 떠 있는데도. record_run 은 거기서 끝내지 않고 내려와 로버로
+  돌아올 때(`/mode_state` 가 GROUND)까지 잇는다. `duration_s` 는 그때까지, Nav2 가 성공을 낸 시각은
+  JSON 의 `nav_result_s` 다. 60 s 안에 돌아오지 못하면 결과를 `timeout` 으로 적는다.
 - 세트 이름이 없는 옛 기록은 `trial_summary.py <json> --energy <세트>` 로 세트를 알려 주면 계산한다.
   기록만 다시 계산해 보려면 `python3 src/drobot_experiments/drobot_experiments/executed_energy.py <json> --energy <세트>`.
 - 계산과 플래너 계획값의 차이는 `executed_energy.py` 머리말에 있다 (ground effect 배수 없음 등).
@@ -472,6 +478,7 @@ DROBOT_ENERGY=estimated_v1 DROBOT_LAUNCH_ARGS="use_prior_map:=true slam:=false" 
 ```
 
 - `DROBOT_LAUNCH_ARGS` 는 launch 에 그대로 넘어간다. 비행이 들어가는 맵은 `use_prior_map:=true slam:=false` 가 필요하다 (3-B, 3-C).
+- 방식끼리 견주는 실험은 여기에 `global_sensors:=false` 를 더하고 `DROBOT_FLIGHT_BACKEND=gz_multicopter` 로 돌린다 (3-G).
 - `slam:=false` 가 들어 있으면 mode_manager 에 `pause_slam_during_flight:=false` 가 자동으로 붙는다.
 - 없는 세트 이름을 주면 launch 가 바로 멈춘다 (예전에는 조용히 default 로 돌았다).
 - 결과는 `benchmark/results/sim_<월드>_<세트>.json` (돌릴 때마다 덮어쓴다), 한 줄 요약은 `data/trial_summary.csv`.
@@ -500,6 +507,9 @@ tools/run_batch.py --worlds scn_mixed --planners proposed rover_only shortest_hy
 ```
 
 - launch 인자는 기본이 `use_prior_map:=true slam:=false` 다. 바꾸려면 `--launch-args "..."`.
+- `--flight-backend gz_multicopter` 를 주면 비행 구간을 가상 로터로 실제로 난다 (물리 비행, 3-G). 안 주면
+  운동학 재생(`sim`)이다. 무엇으로 돌았는지는 `batch.json` 과 `runs.csv` 의 `flight_backend` 에 남는다 —
+  실행마다 mode_manager 에 물어 적은 값이라, 돌리려던 것과 다르면 그 자리에서 경고가 찍힌다.
 - `--planners` 는 `./sync.sh run <world> <planner>` 의 둘째 인자다 (기본 `proposed`). 받는 이름은 `proposed` ·
   `rover_only` · `drone_only` · `shortest_hybrid` · `smac2d` (3-F). 요약의 planner 열에도 같은 이름이
   들어간다 (`./sync.sh run` 이 `record_run --planner` 로 넘긴다). **어느 방식이든 에너지는 그 실행을 띄운 에너지 세트로
@@ -513,7 +523,7 @@ tools/run_batch.py --worlds scn_mixed --planners proposed rover_only shortest_hy
   | 파일 | 내용 |
   |---|---|
   | `runs/<월드>__<플래너>__<세트>__r<반복>_a<시도>.json` | 시도마다의 기록 |
-  | `runs.csv` | 실행별 한 줄 — 월드, 플래너, 세트, 반복, 시도 횟수, 결과, 기록 시간, 거리, 실제 이륙 횟수, 에너지 세 칸, 첫 계획 시간 |
+  | `runs.csv` | 실행별 한 줄 — 월드, 플래너, 세트, 반복, 시도 횟수, 결과, 기록 시간, 거리, 실제 이륙 횟수, 에너지 세 칸, 첫 계획 시간, 비행 백엔드, 뜬 시간 · 시뮬 로터 에너지 (물리 비행만) |
   | `aggregate.csv` | 월드 × 플래너 × 세트 — n, 성공률, 시간·에너지의 평균과 표준편차 (성공한 실행만, 표준편차는 2 건부터) |
   | `logs/` | 시도별 `./sync.sh` 출력, 시뮬 머신에서 돌렸으면 `sim.log` · `mode_manager.log` |
   | `batch.json` | 어떻게 돌렸는지 (인자, 시각, 실패한 시도 수) |
@@ -529,21 +539,25 @@ tools/run_batch.py --worlds scn_mixed --planners proposed rover_only shortest_hy
 - `batch.json` 에 그 배치를 돌린 코드의 커밋이 남는다. 몇 시간짜리 배치가 끊기면 같은 인자에 `--resume` 을 붙여
   같은 폴더에서 이어 돌린다 (끝난 실행은 건너뛴다).
 
-**본실험 (2026-11-29)** — 본실험 여섯 맵 x 네 방식 x 10회 = 240 실행, 약 6시간 반.
+**본실험 (2026-11-30)** — 본실험 여섯 맵 x 네 방식 x 10회 = 240 실행, 약 6시간 반.
 
 ```bash
 nohup python3 tools/run_batch.py \
     --worlds scn_open scn_detour scn_blocked scn_mixed_wide scn_loop scn_tall \
     --planners proposed rover_only drone_only shortest_hybrid \
     --energy estimated_v1 --repeats 10 --run-timeout 330 \
-    --out benchmark/results/batch/main_20261129 > benchmark/results/batch/main_20261129.log 2>&1 &
+    --flight-backend gz_multicopter \
+    --launch-args "use_prior_map:=true slam:=false global_sensors:=false" \
+    --out benchmark/results/batch/main_20261130 > benchmark/results/batch/main_20261130.log 2>&1 &
 ```
 
 - `--run-timeout 330`: `scn_loop` 의 로버 only 가 69 m 를 도는 데 185 s 가 걸려 기본 180 s 로는 timeout 이 된다.
-- 비행은 기본 백엔드(`backend: sim`, 운동학 재생)다. 물리 비행(`gz_multicopter`)은 쓰지 않는다 — 에너지를
-  v1 세트의 모델로 매기는데 시뮬 기체는 v0 형상이라, 로터로 잰 값과 섞으면 기준이 둘이 된다.
+- `--flight-backend gz_multicopter` · `global_sensors:=false`: 비행 구간은 물리 비행, 전역 지도는 사전 지도만 (3-G).
+  에너지 칸은 여전히 v1 세트의 모델 값이다. 시뮬 로터로 잰 값은 `flight_energy_sim_wh` 칸에 따로 남고 섞지 않는다.
 - 도는 동안 이 머신에서 `./sync.sh` 를 따로 돌리지 않는다 (3-E 위 주의). 멈추려면
   `pkill -TERM -f run_batch.py` — 여기까지 집계하고 시뮬을 끈 뒤 끝난다.
+- 첫 본실험(2026-11-29, `main_20261129`)은 운동학 재생에 전역 지도가 센서 입력을 받는 설정이었다:
+  `--flight-backend` 와 `--launch-args` 없이 같은 명령. 결과와 다시 돌린 이유는 `documents/reports/본실험 결과.md`.
 
 ## 3-F. 비교 대상 — 같은 플래너에 제한만 건다 (2026-11-29)
 
@@ -595,6 +609,55 @@ WORLDS="scn_blocked" METHODS="proposed shortest_hybrid" SET=estimated_v0 tools/p
   그래서 본실험에서는 이 둘 대신 `scn_detour` · `scn_mixed_wide` 를 쓴다 (3-D).
 - 출력은 `dumps/methods_<시각>.tsv` · `.json` 과 조합별 planner_server 로그다.
 - 아직 등록하지 않은 맵은 `MAPS_DIR=<prior map 폴더> START="x y" GOAL="x y" WORLDS=<이름>` 으로 시험한다.
+
+## 3-G. 방식끼리 견주는 실험의 두 설정 — 전역 지도는 사전 지도만, 비행은 물리 비행 (2026-11-30)
+
+첫 본실험(2026-11-29, `main_20261129`)에서 나온 문제 두 가지를 없애는 설정이다. 둘 다 옵션이고 기본 동작은 그대로다.
+근거와 확인 실행은 `documents/reports/본실험 결과.md`.
+
+```bash
+DROBOT_ENERGY=estimated_v1 DROBOT_FLIGHT_BACKEND=gz_multicopter \
+  DROBOT_LAUNCH_ARGS="use_prior_map:=true slam:=false global_sensors:=false" ./sync.sh run scn_blocked
+```
+
+**`global_sensors:=false` — 전역(계획용) 지도를 사전 지도(정답 높이맵)만으로 만든다**
+
+- 끄는 것: 전역 costmap 의 `obstacle_layer`, `elevation_layer` 의 카메라·LiDAR 입력. 로컬 costmap(장애물 회피)은 그대로 센서를 쓴다.
+- 같이 바뀌는 것: 플래너의 `min_ground_clearance` 0.30 → 0.40 m (두 칸). 전역 지도에서 센서가 빠지면 계획이 벽에 한 칸
+  더 붙는데, 로컬 costmap 은 여전히 LiDAR 로 벽을 한 칸 두껍게 봐서 컨트롤러가 모서리에서 궤적을 못 찾는다
+  (`scn_tall` · 최단거리: 0.30 m 4/4 회, 0.35 m 2/3 회, 0.40 m 0/6 회).
+- 왜: 센서가 전역 지도에 넣는 오차가 실행마다 달라 같은 조건의 계획이 갈렸다.
+  - LiDAR 점이 칸 경계에 놓인 장애물 면의 바닥 쪽 칸을 LETHAL 로 찍는다 → 그 줄 위로는 비행도 못 넘는다
+    (`scn_loop`: 첫 계획이 69 m 우회, 3 초쯤 뒤에야 넘어가기로 바뀜. 10 회 중 1 회는 끝까지 우회).
+  - 카메라가 잰 바닥 높이가 거리에 비례해 뜬다 (4 m 에서 3 cm, 9 m 에서 6 cm) → 먼 바닥이 단차로 분류되어 통로가 닫힌다
+    (`scn_tall` · 로버 only 1 회 중단, `scn_detour` 에서 '경로 없음' 이 잠깐씩).
+- 조건: `use_prior_map:=true` 와 `maps/<월드>.heightmap`, 하이브리드 플래너 방식(`proposed` · `rover_only` · `drone_only` ·
+  `shortest_hybrid`). 아니면 launch 가 멈춘다 (전역 지도가 비기 때문이다).
+- 확인: launch 출력의 `global_sensors=false -> ... min_ground_clearance 0.3 -> 0.4` 한 줄.
+- 고쳐진 것은 아니다 — 센서 쪽 원인(칸 경계, 바닥 높이 편향)은 그대로다. 모르는 환경을 센서로 지도화하는 실험에는 쓸 수 없다.
+
+**`DROBOT_FLIGHT_BACKEND=gz_multicopter` — 비행 구간을 가상 로터로 실제로 난다 (물리 비행)**
+
+- 기본(`sim`)은 운동학 재생이다: 비행 시간만큼 기다렸다가 로봇을 착륙점에 옮겨 놓는다. 비행을 시뮬레이션한 것이 아니다.
+- `gz_multicopter` 는 Gazebo 의 로터 추력 모델과 속도 제어기 위에 위치 제어(`flight_controller.py`)를 얹어 계획된 공중 경로를
+  따라 이륙 → 순항 → 착륙점 위 정지 → 하강 → 착지 확인까지 한다 (`documents/FLIGHT_SIM_PLAN.md` F-1 ~ F-4).
+- `./sync.sh run` 이 하는 일: mode_manager 에 `-p backend:=gz_multicopter`, 그리고 `energy_logger` 를
+  `air_source:=rotor_sim` 으로 띄워 로터 전력을 기록한다. `tools/run_batch.py` 에서는 `--flight-backend gz_multicopter`.
+- 기록에 더 남는 것 (JSON): `flight_backend`, odom 의 높이(다섯째 칸), `air_power` (로터 전력 시계열, 0.1 s 간격),
+  `flight_energy_sim_wh` (그 적분), `nav_result_s`. 비행마다의 착지 오차·경로 이탈·비행 시간은 mode_manager 로그의
+  `[gz_multicopter] 착지 ...` 줄에 있다.
+- **에너지 칸의 뜻은 그대로다** — v1 추정 계수를 실제로 간 궤적에 적용한 모델 값. `flight_energy_sim_wh` 는 다른 값이다:
+  시뮬 기체(2.7 kg, x500 급 모터 상수)의 가상 로터 회전 속도로 잰 것이라 v1 (6.5 kg, 16 인치) 추정과 기준이 다르다.
+  비행 에너지가 시간에 비례하는지 보는 용도로만 쓰고, 모델 값과 더하거나 바꿔 쓰지 않는다.
+- 운동학 재생과 달라지는 것: 비행이 계획보다 오래 걸린다 (가감속, 착륙점 위 정지, 0.3 m/s 하강 — 1.9 m 비행에 계획 12.9 s,
+  실행 16 s 쯤). 드론 only 는 목표 위에 온 뒤 내려와 로버로 돌아오는 시간까지 기록 시간에 든다 (3 절).
+- 한계: 로터는 몸체에 고정한 가상 로터다 (팔 끝 위치, 보이지 않음). 팔 관절에 걸리는 하중은 모델링하지 않았고,
+  시뮬 기체는 v0 형상이다.
+- 확인 (2026-11-30, 두 설정을 같이 켜고 24 조건 1 회씩, 그 뒤 `scn_tall` · 드론 only 3 회와 `scn_blocked` · 제안 1 회):
+  성공·실패와 비행 횟수가 첫 본실험과 같다. 비행 19 회 모두 착지 오차 0.01 m, 계획보다 평균 3.2 s (2.7~3.9 s) 더 걸렸다.
+  기록: `benchmark/results/batch/physical_check_20261130/`.
+- 물리 비행에서만 드러난 것 하나: 넘을 수 없는 벽 옆을 도는 비행 경로(`scn_tall` · 드론 only)가 벽 모서리에서
+  0.09 m 를 지나 몸체가 벽에 닿았다. 스무딩이 몸체 반경을 보지 않던 것이라 고쳤다 (5 절 표). 고친 뒤 0.34 m.
 
 ---
 
@@ -860,5 +923,9 @@ docker exec drobot_ros2 bash -c 'ps -eo pid,lstart,cmd | grep "[g]z sim"'   # �
 | 공동 | 규약은 TF 를 `base_link` 로 정했는데 실제는 `base_footprint` (바닥 수정 후 둘은 같은 자리) | 문서만 맞추면 됨 |
 | C | `sync.sh stop` 이 mode_manager·record_run 을 안 꺼서 관리자가 중복됐다 / `sync.sh run` 이 record_run 을 `-u` 로 띄워 통신 불가 / mode_manager 없이 돌아 비행이 실행되지 않았다 | 수정 (2026-10-02) |
 | C | INA226 실측 — 지금은 `reference_power.yaml` 추정값 | Phase 2 |
+| A | LiDAR 점이 칸 경계에 놓인 장애물 면의 바닥 쪽 칸을 LETHAL 로 찍는다 → 그 줄 위로 비행도 못 넘고, 벽이 한 칸 두꺼워진다 (`scn_loop` 첫 계획이 69 m 우회) | 미수정. 방식 비교 실험은 `global_sensors:=false` 로 돈다 (3-G) |
+| A | 카메라가 잰 바닥 높이가 거리에 비례해 뜬다 (9 m 에서 6 cm) → 먼 바닥이 단차로 읽혀 통로가 닫힌다 (`scn_tall` · `scn_detour`) | 미수정. 위와 같다 |
+| B | 스무딩의 직선 지름길이 비행 구간을 검사할 때 중심 칸의 높이만 봐서, 탐색이 몸체 반경(0.35 m)만큼 떨어뜨린 비행 경로를 넘을 수 없는 벽 한 칸 옆으로 다시 당겼다 (`scn_tall` · 드론 only: 3 m 벽 모서리에서 0.09 m — 물리 비행에서 몸체가 벽에 닿아 170° 돌았다) | **수정** (2026-11-30, `airOkAtZ`) — 0.34 m, 3/3 회 닿지 않음. 여유는 몸체 외접 0.30 m 에서 5 cm 뿐이다 |
+| C | 물리 비행에서 Nav2 가 로봇이 목표 위에 오는 순간(아직 떠 있다) 성공을 낸다 → 기록이 착륙 전에 끝나고 그 비행의 에너지가 0 으로 매겨졌다 | **수정** (2026-11-30) — record_run 이 지상 모드로 돌아올 때까지 기록한다 (3 절) |
 
 상세와 근거는 `HANDOFF.md` 2절·3절.

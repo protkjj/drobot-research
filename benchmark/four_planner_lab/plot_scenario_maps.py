@@ -5,10 +5,17 @@
     -> documents/reports/figures/fig_scenario_maps.{png,pdf}     여섯 맵을 한 장에
        documents/reports/figures/fig_map_<맵>.{png,pdf}          맵마다 한 장
 
+    python3 benchmark/four_planner_lab/plot_scenario_maps.py main [배치 폴더]
+    -> documents/reports/figures/fig_main_maps.{png,pdf}         본실험 여섯 맵(MAIN_SET)을 한 장에
+       documents/reports/figures/fig_map_<맵>.{png,pdf}          처음 여섯 맵에 없던 맵만 한 장씩
+
 맵     scenario_defs.py 의 정의 그대로 — 둘레 벽, 장애물(회색 농도와 숫자 = 높이), 출발, 목표.
 궤적   benchmark/results/sim_<맵>_estimated_v1.json 의 odom (제안 플래너, 맵마다 1회 실행).
-비행   mode_timeline 의 TAKING_OFF ~ GROUND 사이에서 odom 위치가 한 번에 뛰는 곳이다. 뛰기 직전 표본이 이륙점,
-       직후 표본이 착륙점이고 그 사이는 기록된 위치가 없어 점선으로 잇는다.
+       main 이면 배치 폴더(tools/run_batch.py 의 출력, 기본 MAIN_BATCH)의 제안 방식 1 회차 실행.
+비행   운동학 재생 기록: mode_timeline 의 TAKING_OFF ~ GROUND 사이에서 odom 위치가 한 번에 뛰는 곳이다. 뛰기 직전
+       표본이 이륙점, 직후 표본이 착륙점이고 그 사이는 기록된 위치가 없어 점선으로 잇는다.
+       물리 비행 기록(odom 에 높이가 있다, 2026-11-30 부터): 같은 구간에서 높이가 AIRBORNE_Z 를 넘는 표본들이 비행이다.
+       처음과 마지막 표본이 이륙점·착륙점이고, 그 사이는 실제로 난 경로를 점선으로 그린다.
        기록의 mode_switches 는 '마지막으로 받은 계획' 의 이착륙점이라 실제 비행과 다를 수 있어 쓰지 않는다
        (scn_blocked 는 목표 바로 앞의 0.2 m 짜리 계획이, scn_short_detour · scn_tall 은 실행되지 않은 계획이 들어 있다).
 확대   궤적이 맵에 비해 아주 짧으면(scn_loop) 그 둘레를 키운 그림을 가장 큰 장애물 위에 같이 넣는다 (1 m 눈금자 포함).
@@ -17,6 +24,8 @@ from __future__ import annotations
 
 import json
 import math
+import sys
+from pathlib import Path
 
 import numpy as np
 
@@ -28,18 +37,21 @@ from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.patches import Patch, Rectangle  # noqa: E402
 from matplotlib.ticker import MultipleLocator  # noqa: E402
 
-from scenario_defs import FIRST_SET, SCENARIOS, WALL_H, WALL_T, wall_boxes  # noqa: E402
+from scenario_defs import FIRST_SET, MAIN_SET, SCENARIOS, WALL_H, WALL_T, wall_boxes  # noqa: E402
 
 SET = 'estimated_v1'
 ORDER = ('scn_open', 'scn_short_detour', 'scn_blocked', 'scn_mixed', 'scn_tall', 'scn_loop')   # 그림에 놓는 순서
+ORDER_MAIN = ('scn_open', 'scn_detour', 'scn_blocked', 'scn_mixed_wide', 'scn_tall', 'scn_loop')   # 본실험 맵
+MAIN_BATCH = fc.SIM_RESULTS / 'batch' / 'main_20261129'
 PAD = 0.45                # 방 둘레에 두는 여백 (m)
 JUMP_MIN = 0.5            # 이보다 크게 한 번에 뛰면 비행 (주행 표본 간격은 1 cm 안쪽)
+AIRBORNE_Z = 0.05         # 물리 비행 기록에서 높이가 이보다 크면 떠 있는 것 (executed_energy.AIRBORNE_Z_M 과 같다)
 DASH = (0, (2.4, 1.5))
 ZOOM_IF, ZOOM_MAX = 0.4, 2.5   # 궤적의 가로 범위가 맵 너비의 이 비율보다 작으면 확대 그림을 넣는다 / 배율 상한
 ZOOM_LINK = '#c9c9c9'     # 확대 그림과 원래 자리를 잇는 선 (어두운 장애물 위에 긋는다)
 # 높이 등급별 회색 (낮음 -> 높음). 한 색상의 밝기 단계로 검사한 것: 단조, 단계 차 충분, 가장 밝은 것도 바탕과 2:1 이상
 HEIGHT_GRAYS = ('#b0b0b0', '#7d7d7d', '#3d3d3d')
-HEIGHTS = sorted({b[4] for n in FIRST_SET for b in SCENARIOS[n]['boxes']} | {WALL_H})
+HEIGHTS = sorted({b[4] for n in FIRST_SET + MAIN_SET for b in SCENARIOS[n]['boxes']} | {WALL_H})
 assert len(HEIGHTS) == len(HEIGHT_GRAYS), f'높이 등급이 {len(HEIGHTS)}개다 — HEIGHT_GRAYS 를 맞출 것'
 GRAY = dict(zip(HEIGHTS, HEIGHT_GRAYS))
 LABEL_INK = dict(zip(HEIGHTS, (INK, 'white', 'white')))     # 채운 색 위에 놓는 글자 색
@@ -60,13 +72,13 @@ def describe(name: str) -> str:
     if name == 'scn_open':
         assert not b
         return 'open floor, no obstacle'
-    if name == 'scn_short_detour':
+    if name in ('scn_short_detour', 'scn_detour'):
         assert gap[0] > 0
         return f'{hh[0]} box, {gap[0]:g} m side passage'
     if name == 'scn_blocked':
         assert gap[0] == 0
         return f'{hh[0]} barricade, no passage'
-    if name == 'scn_mixed':
+    if name in ('scn_mixed', 'scn_mixed_wide'):
         assert gap[0] > 0 and gap[1] == 0 and gap[2] > 0
         return f'{hh[0]} hurdle, {hh[1]} barricade, {hh[2]} box'
     if name == 'scn_tall':
@@ -77,29 +89,51 @@ def describe(name: str) -> str:
     raise KeyError(name)
 
 
-def flight_jumps(od: np.ndarray, timeline) -> list[int]:
-    """비행 구간마다 이륙 직전 표본의 번호 j — odom[j] 가 이륙점, odom[j + 1] 이 착륙점이다."""
+def flight_spans(od: np.ndarray, timeline) -> list[tuple[int, int]]:
+    """비행 구간마다 표본 번호 (a, b) — odom[a] 가 이륙점, odom[b] 가 착륙점이다.
+
+    운동학 재생 기록은 위치가 한 번에 뛰므로 b = a + 1 이고 그 사이에 기록된 위치가 없다.
+    물리 비행 기록은 a .. b 가 떠 있던 표본들이라 실제로 난 경로가 그 안에 있다.
+    """
     step = np.hypot(np.diff(od[:, 1]), np.diff(od[:, 2]))
-    jumps = []
+    has_z = od.shape[1] >= 5
+    spans = []
     for i, (t0, state) in enumerate(timeline):
         if state != 'TAKING_OFF':
             continue
         t1 = next((t for t, s in timeline[i + 1:] if s == 'GROUND'), od[-1, 0])
         inside = np.nonzero((od[:-1, 0] >= t0) & (od[1:, 0] <= t1))[0]
-        jumps.append(int(inside[np.argmax(step[inside])]))
-    # 확인: 비행 구간의 점프만 크고, 그 밖의 걸음은 모두 작다
+        up = inside[od[inside, 4] > AIRBORNE_Z] if has_z else inside[:0]
+        if len(up):
+            spans.append((int(up[0]), int(up[-1])))
+        else:
+            j = int(inside[np.argmax(step[inside])])
+            spans.append((j, j + 1))
+    # 확인: 한 번에 뛴 비행의 걸음만 크고, 그 밖의 걸음은 모두 작다
+    jumps = [a for a, b in spans if b == a + 1]
     rest = np.delete(step, jumps)
-    assert all(step[j] > JUMP_MIN for j in jumps) and rest.max() < JUMP_MIN, (jumps, float(rest.max()))
-    return jumps
+    assert all(step[j] > JUMP_MIN for j in jumps) and rest.max() < JUMP_MIN, (spans, float(rest.max()))
+    return spans
 
 
-def load_run(name: str) -> dict:
-    d = json.loads((fc.SIM_RESULTS / f'sim_{name}_{SET}.json').read_text())
+def path_length(xy: np.ndarray, deadband: float = 0.05) -> float:
+    """떨림을 걸러 낸 경로 길이 (executed_energy.filtered_length 와 같은 식)."""
+    total, anchor = 0.0, xy[0]
+    for q in xy[1:]:
+        d = float(math.dist(anchor, q))
+        if d >= deadband:
+            total, anchor = total + d, q
+    return total + float(math.dist(anchor, xy[-1]))
+
+
+def load_run(name: str, path=None) -> dict:
+    """맵 하나의 실행 기록. path 를 안 주면 benchmark/results/sim_<맵>_<세트>.json."""
+    d = json.loads((path or fc.SIM_RESULTS / f'sim_{name}_{SET}.json').read_text())
     assert d['world'] == name, (d['world'], name)
-    od = np.array(d['odom'], dtype=float)                   # t, x, y, yaw
-    jumps = flight_jumps(od, d['mode_timeline'])
-    hops = [float(math.dist(od[j, 1:3], od[j + 1, 1:3])) for j in jumps]
-    return dict(name=name, odom=od, jumps=jumps, hops=hops, result=d['result'], duration=d['duration_s'],
+    od = np.array(d['odom'], dtype=float)                   # t, x, y, yaw (, z)
+    flights = flight_spans(od, d['mode_timeline'])
+    hops = [path_length(od[a:b + 1, 1:3]) for a, b in flights]
+    return dict(name=name, odom=od, flights=flights, hops=hops, result=d['result'], duration=d['duration_s'],
                 goal=tuple(d['goal']))
 
 
@@ -107,7 +141,8 @@ def keepout_points(run: dict) -> np.ndarray:
     """글자가 피해야 할 점: 궤적(비행 구간은 촘촘히 채움), 출발, 목표."""
     s, od = SCENARIOS[run['name']], run['odom']
     pts = [od[::5, 1:3], np.array([s['start'], s['goal']], dtype=float)]
-    pts += [np.linspace(od[j, 1:3], od[j + 1, 1:3], 40) for j in run['jumps']]
+    pts += [np.linspace(od[a, 1:3], od[b, 1:3], 40) if b == a + 1 else od[a:b + 1:5, 1:3]
+            for a, b in run['flights']]
     return np.vstack(pts)
 
 
@@ -168,15 +203,17 @@ def draw_scene(ax, run: dict) -> None:
     s, od = SCENARIOS[run['name']], run['odom']
     for x0, x1, y0, y1, hgt in wall_boxes(s['size']) + list(s['boxes']):
         ax.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, fc=GRAY[hgt], ec='none', zorder=2))
-    # 궤적: 비행 점프에서 끊어 주행 구간만 실선으로
+    # 궤적: 비행 구간에서 끊어 주행 구간만 실선으로
     halo = [patheffects.Stroke(linewidth=3.0, foreground='white'), patheffects.Normal()]
-    cuts = [0] + [j + 1 for j in run['jumps']] + [len(od)]
-    for a, b in zip(cuts, cuts[1:]):
+    starts = [0] + [b for _, b in run['flights']]
+    ends = [a + 1 for a, _ in run['flights']] + [len(od)]
+    for a, b in zip(starts, ends):
         ax.plot(od[a:b, 1], od[a:b, 2], color=C_GROUND, lw=1.5, zorder=5, path_effects=halo,
                 solid_joinstyle='round', gid='driven')
-    for j in run['jumps']:
-        (xa, ya), (xb, yb) = od[j, 1:3], od[j + 1, 1:3]
-        ax.plot([xa, xb], [ya, yb], color=C_AIR, lw=1.6, ls=DASH, zorder=6, gid='flown')
+    for a, b in run['flights']:
+        (xa, ya), (xb, yb) = od[a, 1:3], od[b, 1:3]
+        # 한 번에 뛴 기록은 두 점을 잇고, 실제로 난 기록은 난 경로를 그린다
+        ax.plot(od[a:b + 1, 1], od[a:b + 1, 2], color=C_AIR, lw=1.6, ls=DASH, zorder=6, gid='flown')
         ax.plot(xa, ya, marker='^', ms=5.4, mfc=C_AIR, mec='white', mew=0.7, zorder=8, gid='takeoff')
         ax.plot(xb, yb, marker='v', ms=5.4, mfc=C_AIR, mec='white', mew=0.7, zorder=8, gid='landing')
     ax.plot(*s['start'], marker='s', ms=4.6, mfc='white', mec=INK, mew=0.9, zorder=9, gid='start')
@@ -269,7 +306,7 @@ def draw_map(ax, run: dict, fs: float = 6.5) -> None:
 
 def legend_handles(runs: list[dict]) -> tuple[list, list]:
     """(궤적·표식 항목, 높이 항목) — 주어진 실행에 실제로 나오는 것만."""
-    flew = any(r['jumps'] for r in runs)
+    flew = any(r['flights'] for r in runs)
     track = [Line2D([], [], color=C_GROUND, lw=1.5, label='driven path (odometry)')]
     if flew:
         track += [Line2D([], [], color=C_AIR, lw=1.6, ls=DASH, label='flown segment'),
@@ -299,9 +336,10 @@ def draw_all(runs: dict):
     left, gap_c, right = 0.42, 0.50, 0.10
     cw = (W - left - gap_c - right) / 2                      # 한 칸 너비
     head, ticks, gap_r, foot, top_pad = 0.21, 0.18, 0.09, 0.40, 0.07
-    size = {n: SCENARIOS[n]['size'] for n in ORDER}
-    hgt = {n: cw * (size[n][1] + 2 * PAD) / (size[n][0] + 2 * PAD) for n in ORDER}   # 칸 너비에 맞춘 패널 높이
-    rows = [ORDER[0:2], ORDER[2:4], ORDER[4:6]]
+    order = tuple(runs)                                      # 놓는 순서 = runs 의 순서
+    size = {n: SCENARIOS[n]['size'] for n in order}
+    hgt = {n: cw * (size[n][1] + 2 * PAD) / (size[n][0] + 2 * PAD) for n in order}   # 칸 너비에 맞춘 패널 높이
+    rows = [order[0:2], order[2:4], order[4:6]]
     row_h = [max(hgt[n] for n in r) for r in rows]
     H = foot + row_h[2] + head + sum(gap_r + ticks + row_h[k] + head for k in (1, 0)) + top_pad
     fig = plt.figure(figsize=(W, H))
@@ -348,14 +386,14 @@ def draw_single(run: dict):
 
 def report(runs: dict) -> None:
     """그린 값을 글로 찍는다 (그림의 표 판)."""
-    for name in ORDER:
+    for name in runs:
         r, od = runs[name], runs[name]['odom']
         line = (f"{name:<17} {r['result']} · {r['duration']:.1f} s · odom {len(od)}점 "
                 f"({od[0, 1]:.2f}, {od[0, 2]:.2f}) -> ({od[-1, 1]:.2f}, {od[-1, 2]:.2f}) · 목표 {r['goal']}")
-        if r['jumps']:
-            for j, d in zip(r['jumps'], r['hops']):
-                line += (f" · 비행 {d:.2f} m: ({od[j, 1]:.2f}, {od[j, 2]:.2f}) t={od[j, 0]:.1f} s -> "
-                         f"({od[j + 1, 1]:.2f}, {od[j + 1, 2]:.2f})")
+        if r['flights']:
+            for (a, b), d in zip(r['flights'], r['hops']):
+                line += (f" · 비행 {d:.2f} m{'' if b == a + 1 else ' (난 경로)'}: ({od[a, 1]:.2f}, {od[a, 2]:.2f}) "
+                         f"t={od[a, 0]:.1f} s -> ({od[b, 1]:.2f}, {od[b, 2]:.2f})")
         else:
             line += ' · 지상만'
         print(line)
@@ -363,6 +401,17 @@ def report(runs: dict) -> None:
 
 def main() -> None:
     assert set(ORDER) == set(FIRST_SET), sorted(FIRST_SET)   # 11-29 Gazebo 기록이 있는 맵
+    assert set(ORDER_MAIN) == set(MAIN_SET), sorted(MAIN_SET)
+    if len(sys.argv) > 1 and sys.argv[1] == 'main':          # 본실험 맵 — 배치의 제안 방식 1 회차
+        batch = Path(sys.argv[2]) if len(sys.argv) > 2 else MAIN_BATCH
+        runs = {name: load_run(name, batch / 'runs' / f'{name}__proposed__{SET}__r01_a1.json')
+                for name in ORDER_MAIN}
+        report(runs)
+        fc.save(draw_all(runs), 'fig_main_maps')
+        for name in ORDER_MAIN:
+            if name not in FIRST_SET:
+                fc.save(draw_single(runs[name]), f'fig_map_{name}')
+        return
     runs = {name: load_run(name) for name in ORDER}
     report(runs)
     fc.save(draw_all(runs), 'fig_scenario_maps')

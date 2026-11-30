@@ -1,0 +1,7 @@
+world,planner,energy,repeat,attempts,result,success,duration_s,distance_m,takeoffs,total_energy_wh,ground_energy_wh,flight_energy_wh,planner_time_s,json
+scn_loop,proposed,estimated_v1,1,1,succeeded,True,36.35,4.98,1,3.834,0.092,3.742,1.961,scn_loop__proposed__estimated_v1__r01_a1.json
+scn_loop,shortest_hybrid,estimated_v1,1,1,succeeded,True,35.38,4.982,1,3.833,0.092,3.741,1.759,scn_loop__shortest_hybrid__estimated_v1__r01_a1.json
+scn_loop,proposed,estimated_v1,2,1,succeeded,True,35.81,4.96,1,3.833,0.091,3.742,1.959,scn_loop__proposed__estimated_v1__r02_a1.json
+scn_loop,shortest_hybrid,estimated_v1,2,1,succeeded,True,35.39,4.962,1,3.833,0.091,3.742,1.753,scn_loop__shortest_hybrid__estimated_v1__r02_a1.json
+scn_loop,proposed,estimated_v1,3,1,succeeded,True,36.09,4.953,1,3.832,0.091,3.741,1.957,scn_loop__proposed__estimated_v1__r03_a1.json
+scn_loop,shortest_hybrid,estimated_v1,3,1,succeeded,True,35.56,4.952,1,3.832,0.091,3.741,1.767,scn_loop__shortest_hybrid__estimated_v1__r03_a1.json
