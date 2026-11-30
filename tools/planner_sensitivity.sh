@@ -53,7 +53,8 @@ for W in $WORLDS; do for E in $SETS; do for CW in $WEIGHTS; do
       -e "s#prior_map: \"\"#prior_map: \"$MAPS/$W.heightmap\"#g" \
       -e "s#^      clearance_weight: [0-9.]* #      alternative_timeout: 8.0\n      clearance_weight: $CW #" \
       "$SRC" > "$P"
-  [ -n "$TIMEOUT" ] && sed -i "s#^      timeout: [0-9.]*.*#      timeout: $TIMEOUT#" "$P"
+  # 플래너는 timeout 을 실수로만 받는다 — TIMEOUT=20 이면 'timeout: 20' 이 정수라 플래너가 안 뜬다
+  [ -n "$TIMEOUT" ] && sed -i "s#^      timeout: [0-9.]*.*#      timeout: $(printf '%.1f' "$TIMEOUT")#" "$P"
   if ! grep -q "clearance_weight: $CW " "$P"; then echo "가중치 치환 실패: $SRC" >&2; exit 1; fi
 
   /opt/ros/jazzy/lib/tf2_ros/static_transform_publisher --frame-id map --child-frame-id odom \
