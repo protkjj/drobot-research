@@ -17,6 +17,7 @@
 #     tools/planner_sensitivity.sh                               # 기본 조합
 #     WORLDS="base_map_h0.5_narrow1" SETS="derived" WEIGHTS="0 0.5 1.0" tools/planner_sensitivity.sh
 #     WORLDS="medium_corridor" START="1.5 7.0" GOAL="20.5 2.0" WEIGHTS="1.0" tools/planner_sensitivity.sh
+#     WORLDS="scn_detour" SETS="estimated_v1" WEIGHTS=keep START="1 2" GOAL="19 2" tools/planner_sensitivity.sh
 #
 # 출력: 표준출력 + dumps/sensitivity_<시각>.tsv
 set -u
@@ -44,8 +45,12 @@ MAPS=$(ros2 pkg prefix drobot_description)/share/drobot_description/maps
 
 printf "월드\t세트\t가중치\t선택\t고른 경로\t계획 s\t대안\n" | tee "$OUT"
 for W in $WORLDS; do for E in $SETS; do for CW in $WEIGHTS; do
+  # 세트 이름 = nav2_params_hybrid_<세트>.yaml (default 만 접미사 없음)
   SRC=$REPO/src/drobot_bringup/config/navigation/nav2_params_hybrid.yaml
-  [ "$E" = derived ] && SRC=$REPO/src/drobot_bringup/config/navigation/nav2_params_hybrid_derived.yaml
+  [ "$E" != default ] && SRC=$REPO/src/drobot_bringup/config/navigation/nav2_params_hybrid_$E.yaml
+  if [ ! -f "$SRC" ]; then echo "세트 파일이 없다: $SRC" >&2; exit 1; fi
+  # WEIGHTS=keep 이면 세트 파일의 clearance_weight 를 그대로 쓴다
+  [ "$CW" = keep ] && CW=$(grep -oP '^      clearance_weight: \K[0-9.]+' "$SRC" | head -1)
   case "$E" in estimated_v0|estimated_v1) SRC=$REPO/src/drobot_bringup/config/navigation/nav2_params_hybrid_$E.yaml ;; esac
   P=$WORK/p_${W}_${E}_${CW}.yaml
   LOG=$WORK/log_${W}_${E}_${CW}.log
