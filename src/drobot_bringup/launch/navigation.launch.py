@@ -42,6 +42,10 @@ def with_render_engine(world_file, engine):
     return path
 
 
+# global_sensors:=false 일 때 플래너의 min_ground_clearance 에 더하는 칸 수 (launch_setup 의 주석 참고)
+EXTRA_CLEARANCE_CELLS = 2
+
+
 def _planner_methods(bringup_pkg):
     """config/planner_variants.yaml 의 methods — {이름: {'planner': {...}, 'mode_manager': {...}}}.
 
@@ -284,12 +288,63 @@ def launch_setup(context):
         else:
             print(f"[INFO] prior_map 파일 없음 ({world}) — 센서만으로 동작")
 
+    # ========== 전역 지도에 센서를 넣을지 (global_sensors) ==========
+    # 기본(true)은 전역 지도에 LiDAR(obstacle_layer)와 카메라·LiDAR(elevation_layer)를 넣는다.
+    # false 면 전역 지도를 정답 높이맵만으로 만든다 — 계획은 주어진 지도로 하고, 센서는 지역
+    # 지도(컨트롤러의 회피)에만 쓴다. 지역 지도 설정은 건드리지 않는다.
+    #
+    # 왜: 본실험(2026-11-29, 240 회)에서 센서가 전역 지도를 흔들어 계획이 달라진 것이 두 가지였다.
+    #   - LiDAR 가 칸 경계에 놓인 장애물 면을 찍으면 점의 절반이 바닥 쪽 칸에 떨어져 LETHAL 이 된다.
+    #     정답 높이로는 바닥이라 elevation_layer 가 200 으로 내려 주지 못하고, 플래너는 LETHAL 위로
+    #     날지 않는다. scn_loop 에서 첫 계획이 20 회 중 19 회 우회였고 1 회는 끝까지 우회했다.
+    #   - 카메라가 잰 바닥 높이가 거리에 비례해 뜬다 (4 m 에서 +3 cm, 9 m 에서 +6 cm). 먼 바닥이
+    #     단차로 분류되어 통로가 닫힌다. scn_tall 에서 로버 only 가 1 회 실패했다.
+    # 자세한 것은 documents/reports/본실험 결과.md 6 · 7 절.
+    # 정답 높이맵이 없으면 전역 지도가 비어 장애물을 관통하는 경로가 나오므로 멈춘다.
+    # 덮어쓰는 키가 nav2 파일에 있는지는 test_param_consistency.py 가 본다 (없으면 조용히 지나간다).
+    global_sensors = context.launch_configurations.get('global_sensors', 'true')
+    sensor_rewrites = {}
+    if global_sensors == 'false':
+        if planner not in methods:
+            raise RuntimeError(
+                f"global_sensors:=false 는 하이브리드 플래너 방식에서만 쓴다 (planner:={planner}).")
+        if not prior_map:
+            raise RuntimeError(
+                "global_sensors:=false 는 정답 높이맵이 있어야 한다 — use_prior_map:=true 와 "
+                f"maps/{world}.heightmap 이 필요하다. 없으면 전역 지도가 빈다.")
+        g = 'global_costmap.global_costmap.ros__parameters.'
+        sensor_rewrites = {
+            g + 'obstacle_layer.enabled': 'false',
+            g + 'elevation_layer.use_pointcloud': 'false',
+            g + 'elevation_layer.use_laserscan': 'false',
+        }
+        # 계획의 벽 여유(min_ground_clearance)를 두 칸 늘린다 (0.30 -> 0.40 m).
+        # 지역 지도는 LiDAR 를 그대로 쓰므로 칸 경계에 놓인 벽이 바닥 쪽으로 한 칸 두껍게 보인다.
+        # 전역 지도에 센서가 있을 때는 계획도 같은 두께를 봤는데, 센서를 빼면 계획에서만 그 두께가
+        # 사라져 경로가 모서리에 더 붙고 컨트롤러가 따라가지 못한다. scn_tall · 최단거리에서
+        # 'No valid trajectories' 가 여유 0.30 에서 4 회 중 4 회, 0.35 에서 3 회 중 2 회,
+        # 0.40 에서 6 회 중 0 회였다. 0.40 은 센서가 있을 때 로봇이 실제로 지나간 거리(모서리에서
+        # 0.30 m)와 같아지는 값이다. 이착륙 여유(0.45 m)보다 커지면 비행 계획이 바뀌므로
+        # test_param_consistency.py 가 그 순서를 본다.
+        import yaml
+        with open(nav2_params) as f:
+            src = yaml.safe_load(f)
+        cell = float(src['global_costmap']['global_costmap']['ros__parameters']['resolution'])
+        clearance_key = 'planner_server.ros__parameters.GridBased.min_ground_clearance'
+        old_clearance = float(
+            src['planner_server']['ros__parameters']['GridBased']['min_ground_clearance'])
+        sensor_rewrites[clearance_key] = str(
+            round(old_clearance + EXTRA_CLEARANCE_CELLS * cell, 3))
+        print("[INFO] global_sensors=false -> 전역 지도는 정답 높이맵만 "
+              "(obstacle_layer 끔, elevation_layer 의 카메라·LiDAR 입력 끔) · "
+              f"min_ground_clearance {old_clearance:g} -> {sensor_rewrites[clearance_key]}")
+
     # RewrittenYaml 은 '이미 있는 키'만 치환한다. params 파일의 두 elevation_layer
     # 블록에 prior_map: "" 가 들어 있어야 여기서 채워진다.
     nav2_params = RewrittenYaml(
         source_file=nav2_params,
         root_key='',
-        param_rewrites={'prior_map': prior_map, **planner_rewrites},
+        param_rewrites={'prior_map': prior_map, **planner_rewrites, **sensor_rewrites},
         convert_types=True,
     )
     bt_xml = os.path.join(bringup_pkg, 'config', 'navigation', 'navigate_with_replanning.xml')
@@ -649,6 +704,17 @@ def generate_launch_description():
                 '벤치마크 맵의 정답 높이맵을 ElevationLayer 에 미리 심는다. '
                 '미관측 영역이 자유공간으로 취급되어 플래너가 장애물 내부를 '
                 '관통하는 문제를 막는다. 해당 .heightmap 이 없으면 무시된다.'
+            ),
+        ),
+        DeclareLaunchArgument(
+            'global_sensors',
+            default_value='true',
+            choices=['true', 'false'],
+            description=(
+                'false: 전역 지도(계획용)를 정답 높이맵만으로 만든다 — obstacle_layer 와 '
+                'elevation_layer 의 센서 입력을 끈다. 센서는 지역 지도에만 쓴다. '
+                '계획의 벽 여유(min_ground_clearance)는 두 칸 늘린다. '
+                'use_prior_map:=true 와 그 월드의 .heightmap 이 있어야 한다.'
             ),
         ),
         DeclareLaunchArgument(
