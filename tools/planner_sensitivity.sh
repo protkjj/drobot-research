@@ -18,6 +18,9 @@
 #     WORLDS="base_map_h0.5_narrow1" SETS="derived" WEIGHTS="0 0.5 1.0" tools/planner_sensitivity.sh
 #     WORLDS="medium_corridor" START="1.5 7.0" GOAL="20.5 2.0" WEIGHTS="1.0" tools/planner_sensitivity.sh
 #     WORLDS="scn_detour" SETS="estimated_v1" WEIGHTS=keep START="1 2" GOAL="19 2" tools/planner_sensitivity.sh
+#     # 에너지·시간 가중치 쌍(w_energy:w_time)을 바꿔 가며 — w_switch 는 세트 값 그대로
+#     WORLDS="scn_loop" SETS="estimated_v1" WEIGHTS=keep TRADES="0.8:0.0 0.6:0.2 0.39:0.41" \
+#       START="11 1.5" GOAL="16 1.5" tools/planner_sensitivity.sh
 #
 # 출력: 표준출력 + dumps/sensitivity_<시각>.tsv
 set -u
@@ -32,6 +35,7 @@ read -r SX SY <<< "$START"
 read -r GX GY <<< "$GOAL"
 SYAW=$(python3 -c "import math; print(math.atan2($GY - $SY, $GX - $SX))")
 TIMEOUT=${TIMEOUT:-}   # 비우면 nav2 yaml 의 planner timeout 그대로
+TRADES=${TRADES:-keep}  # "w_energy:w_time ..." — keep 이면 세트 값 그대로
 WORK=$(mktemp -d)
 OUT=$REPO/dumps/sensitivity_$(date +%Y%m%d_%H%M%S).tsv
 mkdir -p "$REPO/dumps"
@@ -43,8 +47,9 @@ set -u
 export ROS_DOMAIN_ID=$DOMAIN
 MAPS=$(ros2 pkg prefix drobot_description)/share/drobot_description/maps
 
-printf "월드\t세트\t가중치\t선택\t고른 경로\t계획 s\t대안\n" | tee "$OUT"
-for W in $WORLDS; do for E in $SETS; do for CW in $WEIGHTS; do
+printf "월드\t세트\t여유가중치\twE:wT\t선택\t고른 경로\t계획 s\t대안\n" | tee "$OUT"
+for W in $WORLDS; do for E in $SETS; do for CW0 in $WEIGHTS; do for TR in $TRADES; do
+  CW=$CW0
   # 세트 이름 = nav2_params_hybrid_<세트>.yaml (default 만 접미사 없음)
   SRC=$REPO/src/drobot_bringup/config/navigation/nav2_params_hybrid.yaml
   [ "$E" != default ] && SRC=$REPO/src/drobot_bringup/config/navigation/nav2_params_hybrid_$E.yaml
@@ -52,8 +57,8 @@ for W in $WORLDS; do for E in $SETS; do for CW in $WEIGHTS; do
   # WEIGHTS=keep 이면 세트 파일의 clearance_weight 를 그대로 쓴다
   [ "$CW" = keep ] && CW=$(grep -oP '^      clearance_weight: \K[0-9.]+' "$SRC" | head -1)
   case "$E" in estimated_v0|estimated_v1) SRC=$REPO/src/drobot_bringup/config/navigation/nav2_params_hybrid_$E.yaml ;; esac
-  P=$WORK/p_${W}_${E}_${CW}.yaml
-  LOG=$WORK/log_${W}_${E}_${CW}.log
+  P=$WORK/p_${W}_${E}_${CW}_${TR/:/-}.yaml
+  LOG=$WORK/log_${W}_${E}_${CW}_${TR/:/-}.log
   sed -e "s#use_sim_time: true#use_sim_time: false#g" \
       -e "s#prior_map: \"\"#prior_map: \"$MAPS/$W.heightmap\"#g" \
       -e "s#^      clearance_weight: [0-9.]* #      alternative_timeout: 8.0\n      clearance_weight: $CW #" \
@@ -61,6 +66,10 @@ for W in $WORLDS; do for E in $SETS; do for CW in $WEIGHTS; do
   # 플래너는 timeout 을 실수로만 받는다 — TIMEOUT=20 이면 'timeout: 20' 이 정수라 플래너가 안 뜬다
   [ -n "$TIMEOUT" ] && sed -i "s#^      timeout: [0-9.]*.*#      timeout: $(printf '%.1f' "$TIMEOUT")#" "$P"
   if ! grep -q "clearance_weight: $CW " "$P"; then echo "가중치 치환 실패: $SRC" >&2; exit 1; fi
+  if [ "$TR" != keep ]; then
+    sed -i -e "s#^\(        w_energy:\) [0-9.]*#\1 ${TR%%:*}#" -e "s#^\(        w_time:\) [0-9.]*#\1 ${TR##*:}#" "$P"
+  fi
+  TRL=$(grep -oP '^        w_energy: \K[0-9.]+' "$P" | head -1):$(grep -oP '^        w_time: \K[0-9.]+' "$P" | head -1)
 
   /opt/ros/jazzy/lib/tf2_ros/static_transform_publisher --frame-id map --child-frame-id odom \
     > /dev/null 2>&1 & T1=$!
@@ -78,7 +87,7 @@ for W in $WORLDS; do for E in $SETS; do for CW in $WEIGHTS; do
     > /dev/null 2>&1
   kill $PS $T1 $T2 2>/dev/null; sleep 1; kill -9 $PS $T1 $T2 2>/dev/null
 
-  python3 - "$LOG" "$W" "$E" "$CW" <<'PY' | tee -a "$OUT"
+  python3 - "$LOG" "$W" "$E" "$CW	$TRL" <<'PY' | tee -a "$OUT"
 import re, sys
 txt = open(sys.argv[1], errors="replace").read()
 w, e, cw = sys.argv[2:5]
@@ -99,6 +108,6 @@ else:
     a = "-"
 print(f"{w}\t{e}\t{cw}\t{choice}\tC={C} E={E} T={T} 여유={clr}\t{dt}\t{a}")
 PY
-done; done; done
+done; done; done; done
 rm -rf "$WORK"
 echo "저장: $OUT"

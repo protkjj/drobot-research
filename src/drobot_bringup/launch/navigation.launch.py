@@ -245,6 +245,14 @@ def launch_setup(context):
         planner_rewrites = {
             f'planner_server.ros__parameters.GridBased.{key}': str(value)
             for key, value in (methods[planner].get('planner') or {}).items()}
+        # 비용 가중치만 바꿔 같은 맵에서 선택이 뒤집히는지 본다 (w_energy:= 등, 비우면 세트 값).
+        # 2026-11-30 scn_loop · estimated_v1: w_switch 0.20 고정, w_time 0.33 -> 0.35 에서 지상 -> 비행.
+        for key in ('w_energy', 'w_time', 'w_switch'):
+            val = context.launch_configurations.get(key, '')
+            if val:
+                float(val)   # 숫자가 아니면 여기서 멈춘다 — 조용히 세트 값으로 돌지 않게
+                planner_rewrites[
+                    f'planner_server.ros__parameters.energy_model.cost_weights.{key}'] = val
     elif planner == 'smac2d':
         nav2_params = os.path.join(
             bringup_pkg, 'config', 'navigation', 'nav2_params.yaml')
@@ -627,6 +635,9 @@ def generate_launch_description():
                 '시뮬이 멈출 때 원인을 보려면 필요하다. 평소엔 로그가 길어져 꺼둔다.'
             ),
         ),
+        DeclareLaunchArgument('w_energy', default_value='', description='비용 가중치 w_energy (비우면 세트 값)'),
+        DeclareLaunchArgument('w_time', default_value='', description='비용 가중치 w_time (비우면 세트 값)'),
+        DeclareLaunchArgument('w_switch', default_value='', description='비용 가중치 w_switch (비우면 세트 값)'),
         DeclareLaunchArgument('spawn_x', default_value='', description='출발 x (비우면 spawn_positions.yaml)'),
         DeclareLaunchArgument('spawn_y', default_value='', description='출발 y (비우면 spawn_positions.yaml)'),
         DeclareLaunchArgument('goal_x', default_value='', description='목표 표시 x (비우면 spawn_positions.yaml)'),
