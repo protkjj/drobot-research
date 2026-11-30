@@ -16,9 +16,17 @@
 무엇을 실행으로 보나 — record_run 의 JSON 만 본다
     지상   /odom 궤적의 누적 길이에서 비행으로 건너뛴 거리를 뺀 것.
     비행   mode_timeline 의 TAKING_OFF 마다 그 구간(다음 GROUND 까지)의 odom 을 본다.
-           mode_manager 의 hop 백엔드는 로봇을 착륙점으로 한 번에 옮기므로 위치가 한 걸음에
-           뛴다. 그 걸음이 비행이고, 그 길이가 비행 거리다.
-           TAKING_OFF 가 있어도 위치가 뛰지 않았고 FLYING 도 없었으면 이륙에 실패한
+           운동학 재생 (backend: sim)
+               mode_manager 의 hop 백엔드는 로봇을 착륙점으로 한 번에 옮기므로 위치가 한 걸음에
+               뛴다. 그 걸음이 비행이고, 그 길이가 비행 거리다.
+           물리 비행 (backend: gz_multicopter, 2026-11-30)
+               가상 로터로 실제로 날아가므로 뛰는 걸음이 없다. odom 의 높이(z)로 떠 있던
+               구간을 찾고, 그 사이에 실제로 난 수평 경로의 길이를 비행 거리로 쓴다
+               (착륙점을 지나쳤다 돌아온 만큼도 들어간다). 높이가 없는 옛 기록은 구간의
+               순변위로 떨어진다.
+               뜬 것이 확인되면 FLYING 까지 가지 못했어도(비행 중 중단하고 내림, 기록이 떠 있는
+               채로 끝남) 비행으로 센다 — 난 만큼은 쓴 것이다.
+           TAKING_OFF 가 있어도 뜨지도 뛰지도 않았고 FLYING 도 없었으면 이륙에 실패한
            것이므로 세지 않는다. 계획에 무엇이 있었든 실행하지 않은 비행의 에너지는 0 이다.
 
 모델 — drobot_hybrid_planner 의 EnergyModel 과 같은 식
@@ -37,7 +45,11 @@
       곧게 넘는 비행에서는 차이가 없다. 공중 경유점이 장애물 위에 찍히는 경로에서는
       플래너 쪽이 그만큼 크다.
     - 변신(암 회전) 중에 몸체가 0.1 m 쯤 밀린다. 바퀴로 간 것은 아니지만 odom 길이라
-      지상 거리에 들어간다 (v1 세트로 0.006 Wh 쯤).
+      운동학 재생 기록에서는 지상 거리에 들어간다 (v1 세트로 0.006 Wh 쯤). 물리 비행 기록에서는
+      이륙 구간(변신 포함)의 걸음을 전부 지상 거리에서 빼므로 들어가지 않는다.
+    - 물리 비행은 계획보다 오래 떠 있다 (가감속, 착륙점 위 정지, 높이에 따라 달라지는 하강 —
+      1.9 m 비행에 계획 12.9 s, 실행 16 s 쯤). 여기서 매기는 값은 여전히 '거리 x 계수 + 이착륙
+      고정값' 이라 그 시간 차는 들어가지 않는다. 뜬 시간은 Hop.air_time_s 에 남긴다.
     - idle_power 보정이 켜진 세트는 계산하지 않는다 (지금은 모든 세트가 꺼져 있다).
     - 변신 에너지와 제자리 회전 에너지는 플래너 모델에 없으므로 여기에도 없다.
 
@@ -75,6 +87,12 @@ JUMP_MIN_M = 0.10
 JUMP_NET_RATIO = 0.5
 # 이륙 때 남긴 계획 스냅샷(takeoff_plans)과 mode_timeline 의 시각을 맞출 때의 허용 차
 SNAPSHOT_MATCH_S = 0.05
+# 물리 비행 — 높이가 이보다 크면 떠 있는 것으로 본다. 바닥에서 base_footprint 의 z 는
+# 로버 자세 0.00, 드론 자세(팔 편) -0.11 이다 (flight_controller.py).
+AIRBORNE_Z_M = 0.05
+# 난 경로의 길이를 잴 때, 마지막으로 센 점에서 이만큼 벗어난 점만 센다. 50 Hz 기록의 걸음을
+# 그대로 더하면 제자리에 떠 있는 동안의 떨림(걸음마다 1 mm 안팎)이 쌓인다.
+PATH_DEADBAND_M = 0.05
 
 _SET_NAME = re.compile(r"^[A-Za-z0-9_]+$")
 
@@ -198,14 +216,18 @@ class Hop:
     start: tuple[float, float]       # 뛰기 직전 위치
     end: tuple[float, float]         # 뛴 직후 위치
     distance_m: float
-    # jump   — 위치가 한 걸음에 뛴 것을 찾았다 (hop 백엔드, 지금 시뮬의 방식)
-    # window — 뛴 걸음은 없지만 FLYING 까지 갔다 (animate 백엔드). 구간 순변위를 쓴다
+    # jump   — 위치가 한 걸음에 뛴 것을 찾았다 (hop 백엔드 — 운동학 재생)
+    # flown  — 높이 기록에서 떠 있던 구간을 찾았다 (물리 비행). 그 사이에 난 경로의 길이를 쓴다
+    # window — 뛴 걸음도 높이 기록도 없지만 FLYING 까지 갔다 (animate 백엔드, 옛 기록). 구간 순변위를 쓴다
     method: str
     altitude_m: float | None = None
     # takeoff_plan — 이륙할 때 유효하던 계획 (record_run 이 남긴 takeoff_plans)
     # last_plan    — 마지막으로 받은 계획 (옛 기록). 실행한 계획이 아닐 수 있다
     altitude_from: str = ""
     energy_wh: float | None = None   # 세트를 적용한 뒤 채워진다
+    # 물리 비행(flown)에서만 채운다 — 떠 있던 시간과 가장 높이 올라간 높이 (기록된 값)
+    air_time_s: float | None = None
+    peak_z_m: float | None = None
 
 
 @dataclass
@@ -278,6 +300,25 @@ def _planned_altitude(switches, xy) -> tuple[float, float] | None:
     return best
 
 
+def filtered_length(points, deadband: float = PATH_DEADBAND_M) -> float:
+    """떨림을 걸러 낸 경로 길이 — 마지막으로 센 점에서 deadband 넘게 벗어난 점만 센다."""
+    if len(points) < 2:
+        return 0.0
+    total, anchor = 0.0, points[0]
+    for p in points[1:]:
+        d = math.dist(anchor, p)
+        if d >= deadband:
+            total += d
+            anchor = p
+    return total + math.dist(anchor, points[-1])
+
+
+def _airborne_span(z, lo: int, hi: int) -> tuple[int, int] | None:
+    """기록 칸 lo..hi 에서 떠 있던 처음과 끝 (칸 번호). 뜬 적이 없으면 None."""
+    up = [i for i in range(lo, hi + 1) if z[i] > AIRBORNE_Z_M]
+    return (up[0], up[-1]) if up else None
+
+
 def _hop_altitude(run: dict, t_takeoff: float, xy, notes: list[str]) -> tuple[float | None, str]:
     """이 비행의 고도를 기록된 전환 계획에서 읽는다."""
     for snap in run.get("takeoff_plans") or []:
@@ -314,6 +355,8 @@ def executed(run: dict) -> Executed:
 
     t = [float(o[0]) for o in odom]
     xy = [(float(o[1]), float(o[2])) for o in odom]
+    # 높이는 다섯째 칸이다 (record_run, 2026-11-30 부터). 옛 기록에는 없다.
+    z = [float(o[4]) for o in odom] if all(len(o) >= 5 for o in odom) else None
     step = [math.dist(xy[i], xy[i + 1]) for i in range(len(xy) - 1)]
     ex = Executed(path_m=sum(step), ground_m=0.0)
     air_removed = 0.0          # 지상 거리에서 뺄 길이
@@ -330,17 +373,32 @@ def executed(run: dict) -> Executed:
             continue
         k_max = max(ks, key=lambda k: step[k])
         net = math.dist(xy[lo], xy[hi + 1])
+        span = _airborne_span(z, lo, hi + 1) if z is not None else None
 
-        if step[k_max] >= JUMP_MIN_M and step[k_max] >= JUMP_NET_RATIO * net:
+        if span is not None:
+            # 실제로 떴다 (물리 비행). 떠 있던 구간에 난 경로의 길이가 비행 거리다.
+            # 구간 안의 걸음은 전부 지상 거리에서 뺀다 (변신 중 밀린 것 포함).
+            a, b = span
+            used.update(ks)
+            air_removed += sum(step[k] for k in ks)
+            hop = Hop(t0, xy[a], xy[b], filtered_length(xy[a:b + 1]), "flown",
+                      air_time_s=t[b] - t[a], peak_z_m=max(z[a:b + 1]))
+            if t1 is None:
+                ex.notes.append(f"t={t0:.1f}s 비행은 기록이 지상 모드로 돌아오기 전에 끝났다 — "
+                                f"거기까지 난 {hop.distance_m:.2f} m 로 잡았다")
+            elif not flew:
+                ex.notes.append(f"t={t0:.1f}s 비행은 끝까지 가지 못했다 (중단하고 내림) — "
+                                f"난 {hop.distance_m:.2f} m 는 비행으로 센다")
+        elif step[k_max] >= JUMP_MIN_M and step[k_max] >= JUMP_NET_RATIO * net:
             used.add(k_max)
             hop = Hop(t0, xy[k_max], xy[k_max + 1], step[k_max], "jump")
             air_removed += step[k_max]
         elif flew:
-            # 한 걸음에 뛰지는 않았지만 비행을 끝냈다 — 백엔드가 조금씩 옮긴 것이다.
-            # 구간 안의 걸음은 전부 비행으로 보고 지상 거리에서 뺀다.
+            # 뜨지도 한 걸음에 뛰지도 않았지만 비행을 끝냈다 — 백엔드가 조금씩 옮긴 것이다 (animate,
+            # 높이가 없는 옛 기록). 구간 안의 걸음은 전부 비행으로 보고 지상 거리에서 뺀다.
             used.update(ks)
-            hop = Hop(t0, xy[lo], xy[hi + 1], net, "window")
             air_removed += sum(step[k] for k in ks)
+            hop = Hop(t0, xy[lo], xy[hi + 1], net, "window")
             ex.notes.append(
                 f"t={t0:.1f}s 비행은 위치가 한 번에 뛴 곳이 없어 구간 순변위 {net:.2f} m 로 잡았다")
         else:

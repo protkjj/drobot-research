@@ -47,6 +47,7 @@ with open(state / "calls.log", "a") as f:
                         "energy": os.environ.get("DROBOT_ENERGY"),
                         "launch": os.environ.get("DROBOT_LAUNCH_ARGS"),
                         "summary": os.environ.get("DROBOT_RUN_SUMMARY", "<unset>"),
+                        "flight": os.environ.get("DROBOT_FLIGHT_BACKEND", "<unset>"),
                         "json": os.environ.get("DROBOT_RUN_JSON")}) + "\n")
 if sys.argv[1] == "stop":
     sys.exit(0)
@@ -62,6 +63,8 @@ if step == "fail":
     sys.exit(1)
 run = json.loads((state / f"{world}.json").read_text())
 run["energy_set"] = os.environ["DROBOT_ENERGY"]
+# record_run 은 mode_manager 에 물어 적는다 — 안 줬으면 mode_switch_params.yaml 의 기본값 sim
+run["flight_backend"] = os.environ.get("DROBOT_FLIGHT_BACKEND") or "sim"
 run["duration_s"] += 2.0 * n            # 실행마다 조금씩 다르게 — 표준편차가 0 이 아니게
 if step == "null":
     run["result"] = None
@@ -104,6 +107,8 @@ def run_batch(monkeypatch, fake, out: Path, steps: dict, *extra) -> int:
     monkeypatch.setenv("FAKE_STATE", str(state))
     monkeypatch.delenv("DROBOT_LAUNCH_ARGS", raising=False)
     monkeypatch.delenv("DROBOT_RUN_SUMMARY", raising=False)
+    if "DROBOT_FLIGHT_BACKEND" not in getattr(monkeypatch, "_keep_env", ()):
+        monkeypatch.delenv("DROBOT_FLIGHT_BACKEND", raising=False)
     return rb.main(["--sync", str(script), "--out", str(out), *extra])
 
 
@@ -266,6 +271,62 @@ def test_summary_and_launch_args_are_forwarded(monkeypatch, fake, tmp_path):
     assert runs[1]["summary"] == "dumps/try.csv"
 
 
+def test_flight_backend_is_forwarded_and_recorded(monkeypatch, fake, tmp_path, capsys):
+    """비행 백엔드: sync.sh 에는 환경변수로, batch.json 과 runs.csv 에는 무엇으로 돌았는지."""
+    # 안 주면 넘기지 않는다 (sync.sh 기본 = 운동학 재생). 셸에 남은 값도 섞이지 않는다
+    monkeypatch._keep_env = ("DROBOT_FLIGHT_BACKEND",)
+    a = tmp_path / "a"
+    assert run_batch(monkeypatch, fake, a, {}, "--worlds", "scn_blocked", "--repeats", "1") == 0
+    assert calls(fake[1])[0]["flight"] == "<unset>"
+    assert json.loads((a / "batch.json").read_text())["flight_backend"] == "sim"
+    (row,) = read_csv(a / "runs.csv")
+    assert (row["flight_backend"], row["air_time_s"], row["flight_energy_sim_wh"]) == ("sim", "", "")
+
+    b = tmp_path / "b"
+    assert run_batch(monkeypatch, fake, b, {}, "--worlds", "scn_blocked", "--repeats", "1",
+                     "--flight-backend", "gz_multicopter") == 0
+    run = [c for c in calls(fake[1]) if c["argv"][0] == "run"][-1]
+    assert run["flight"] == "gz_multicopter"
+    assert json.loads((b / "batch.json").read_text())["flight_backend"] == "gz_multicopter"
+    (row,) = read_csv(b / "runs.csv")
+    assert row["flight_backend"] == "gz_multicopter"
+    assert "기록에 적힌 비행 백엔드" not in capsys.readouterr().out
+
+    # 환경변수가 기본값이 된다 (DROBOT_LAUNCH_ARGS 와 같은 규칙)
+    monkeypatch.setenv("DROBOT_FLIGHT_BACKEND", "gz_multicopter")
+    assert rb.parse_args(["--worlds", "scn_open"]).flight_backend == "gz_multicopter"
+    assert rb.parse_args(["--worlds", "scn_open", "--flight-backend", "sim"]).flight_backend == "sim"
+    monkeypatch.delenv("DROBOT_FLIGHT_BACKEND")
+    assert rb.parse_args(["--worlds", "scn_open"]).flight_backend is None
+
+
+def test_recorded_flight_backend_mismatch_is_reported(monkeypatch, fake, tmp_path, capsys):
+    """돌리려던 백엔드와 기록에 적힌 것이 다르면 알린다 (mode_manager 가 다른 값으로 떴다)."""
+    script, state = fake
+    script.write_text(script.read_text().replace(
+        'run["flight_backend"] = os.environ.get("DROBOT_FLIGHT_BACKEND") or "sim"',
+        'run["flight_backend"] = "sim"'))
+    assert run_batch(monkeypatch, fake, tmp_path / "out", {}, "--worlds", "scn_blocked",
+                     "--repeats", "1", "--flight-backend", "gz_multicopter") == 0
+    assert "기록에 적힌 비행 백엔드가 'sim'" in capsys.readouterr().out
+
+
+def test_physical_flight_row_has_air_time_and_rotor_energy():
+    """물리 비행 기록 한 건 -> runs.csv 의 뜬 시간과 시뮬 로터 에너지."""
+    tr = Track(1.0, 3.0, z=0.0).drive_to(9.0, 3.0)
+    t_up = tr.t + 0.06
+    tr.fly_physical(11.0, 3.0).drive_to(19.0, 3.1)
+    run = tr.run(world="scn_blocked", energy_set="estimated_v1", flight_backend="gz_multicopter",
+                 flight_energy_sim_wh=2.1234,
+                 takeoff_plans=[{"t": round(t_up, 6), "switches": plan((9.0, 3.0), (11.0, 3.0))}])
+    row = rb.run_row("scn_blocked", "proposed", "estimated_v1", 1, 1, run, "x.json")
+    assert (row["takeoffs"], row["flight_backend"]) == (1, "gz_multicopter")
+    assert row["air_time_s"] == pytest.approx(12.93, abs=0.15)   # 이륙 5 + 순항 4 + 정지 1 + 하강 4.6 - 바닥 근처 1.7
+    assert row["flight_energy_sim_wh"] == 2.123
+    v1_hop = 1.424 + 1.139 + 2 * 0.0354 * 0.8 + 0.5694 * 2.0
+    assert row["flight_energy_wh"] == pytest.approx(v1_hop, abs=0.02)
+
+
 def test_existing_output_folder_is_refused(monkeypatch, fake, tmp_path):
     out = tmp_path / "out"
     assert run_batch(monkeypatch, fake, out, {}, "--worlds", "scn_open", "--repeats", "1") == 0
@@ -317,6 +378,7 @@ def test_batch_json_records_the_code_version(monkeypatch, fake, tmp_path):
     ["--worlds", "scn_open", "--repeats", "0"],
     ["--worlds", "scn_open", "--summary", "bad path.csv"],
     ["--worlds", "scn_open", "--planners", "no_such_planner"],
+    ["--worlds", "scn_open", "--flight-backend", "px4"],
 ])
 def test_bad_arguments_are_rejected_before_any_run(monkeypatch, fake, tmp_path, args):
     with pytest.raises(SystemExit):
