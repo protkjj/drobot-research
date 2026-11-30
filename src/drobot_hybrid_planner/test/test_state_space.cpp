@@ -930,6 +930,35 @@ TEST_F(LayerHeightTest, LowObstacleIsStillFlownLow)
   EXPECT_NEAR(spec.levelZ(static_cast<uint8_t>(lv)), 0.80, 1e-9);
 }
 
+TEST_F(LayerHeightTest, LowUndrivableObstacleKeepsClearance)
+{
+  // 10 cm 턱: 단차로 걸려 등급은 fly_over 인데 높이는 주행 가능 높이(0.15 m) 아래다.
+  // 2026-11-30: 여유 지도가 높이만 봐서 이런 턱 옆으로 바짝 붙는 경로가 났고,
+  // 로봇이 턱 끝에 끼었다.
+  setWallHeight(0.10);
+  std::static_pointer_cast<LayerTerrainSource>(layer_terrain_)->setHeightGrid(
+    height_.get(), 0.01);
+  ProblemSpec::Params p;
+  p.flight_clearance = 0.8;
+  p.ceiling_height = 2.5;
+  p.modal = Modal::Hybrid;
+  p.min_ground_clearance = 0.30;
+  p.clearance_range = 1.0;
+  const ProblemSpec spec(master_.get(), layer_terrain_, &model_, p);
+  ASSERT_NEAR(spec.terrain(kWallX, kMidY), 0.10, 1e-9);
+  EXPECT_FALSE(spec.groundOk(kWallX, kMidY)) << "턱 위에는 서지 못한다";
+  for (unsigned int k = 1; k <= 5; ++k) {   // 0.05 ~ 0.25 m
+    EXPECT_FALSE(spec.groundOk(kWallX - k, kMidY)) << "턱에서 " << k << " 칸";
+  }
+  EXPECT_TRUE(spec.groundOk(kWallX - 6, kMidY)) << "0.30 m 는 허용";
+
+  // 밟고넘기는 그대로다 — 0.10 m 는 올라탈 곳이라 여유를 두지 않는다
+  p.modal = Modal::RoverClimb;
+  const ProblemSpec climb(master_.get(), layer_terrain_, &model_, p);
+  EXPECT_TRUE(climb.groundOk(kWallX - 1, kMidY));
+  EXPECT_TRUE(climb.groundOk(kWallX, kMidY));
+}
+
 TEST_F(LayerHeightTest, UnknownHeightFallsBackToGrade)
 {
   // 높이 격자가 붙어 있어도 그 칸 높이를 모르면(255) 등급 대표값으로 읽는다

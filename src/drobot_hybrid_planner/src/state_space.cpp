@@ -258,7 +258,14 @@ bool ProblemSpec::groundObstacle(unsigned int mx, unsigned int my) const
   // 밟고넘기(0.7 m)에서는 0.5 m 상자가 장애물이 아니라 올라탈 곳이다.
   // LayerTerrainSource 는 master LETHAL 칸을 h_impassable 로 돌려주므로 벽도 걸린다.
   // 미관측 칸은 평지로 읽혀 장애물이 아니다 — '주행은 낙관' 과 같다.
-  return terrain_->heightAt(mx, my) > roverHLimit() + 1e-9;
+  if (terrain_->heightAt(mx, my) > roverHLimit() + 1e-9) {return true;}
+  // 높이는 낮아도 설 수 없는 지형 — 단차로 걸린 5~15 cm 턱 같은 것. 2026-11-30
+  //   실제 높이(ElevationHeightLayer)를 읽게 된 뒤로 '등급은 fly_over, 높이는 0.15 m 이하' 인
+  //   칸이 생겼다. groundOk 는 그 칸을 막는데(등급) 여기서는 높이만 봐서 여유를 두지 않았고,
+  //   경로가 10 cm 턱의 끝을 스쳐 로봇이 거기 끼었다 (돌아가는 길에서 185 s 시간 초과).
+  //   우회·하이브리드에서는 groundOk 와 같은 판정(등급)을 쓴다. 밟고넘기는 groundOk 가
+  //   높이만 보므로 여기서도 높이만 본다.
+  return !allowClimb() && !terrain_->roverTraversable(mx, my);
 }
 
 void ProblemSpec::updateClearance()
