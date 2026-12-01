@@ -89,6 +89,9 @@ Jazzy `nav2_bringup/params/nav2_params.yaml` 은 local·global 모두 0.70 / 3.0
 안 했다) 모서리가 날카로운 0.15 m 턱은 단차 기준(`max_step_height` 0.05 m)에 걸려
 가장자리가 fly_over(200)가 된다. 따라서 rover 등급은 0.15 m 이하의 완만한 경사나 거친
 바닥에서 나온다.
+(2026-11-30 덧붙임: 0.05 m 이하의 턱도 rover 등급이다. 그 전에는 3x3 평면 경사가 수직 턱을 경사로
+읽어 2.7 cm 턱부터 fly_over 였다 — `traversability.step_span`. 그리고 5~15 cm 턱처럼 등급은 fly_over
+인데 실제 높이는 0.15 m 아래인 칸도 플래너의 경로 여유 지도에서 장애물이다 — `groundObstacle`.)
 
 **팬텀 등반 비용 (과제의 0.3 Wh).** rover_climb 에서만 붙는다. hybrid·detour 에서는
 `groundEdge` 가 평지 비용만 쓴다. rover_climb 에서 벽으로 다가가면 두 번 붙는다.

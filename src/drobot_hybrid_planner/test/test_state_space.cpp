@@ -930,6 +930,80 @@ TEST_F(LayerHeightTest, LowObstacleIsStillFlownLow)
   EXPECT_NEAR(spec.levelZ(static_cast<uint8_t>(lv)), 0.80, 1e-9);
 }
 
+TEST_F(LayerHeightTest, LowUndrivableObstacleKeepsClearance)
+{
+  // 10 cm 턱: 단차로 걸려 등급은 fly_over 인데 높이는 주행 가능 높이(0.15 m) 아래다.
+  // 2026-11-30: 여유 지도가 높이만 봐서 이런 턱 옆으로 바짝 붙는 경로가 났고,
+  // 로봇이 턱 끝에 끼었다.
+  setWallHeight(0.10);
+  std::static_pointer_cast<LayerTerrainSource>(layer_terrain_)->setHeightGrid(
+    height_.get(), 0.01);
+  ProblemSpec::Params p;
+  p.flight_clearance = 0.8;
+  p.ceiling_height = 2.5;
+  p.modal = Modal::Hybrid;
+  p.min_ground_clearance = 0.30;
+  p.clearance_range = 1.0;
+  const ProblemSpec spec(master_.get(), layer_terrain_, &model_, p);
+  ASSERT_NEAR(spec.terrain(kWallX, kMidY), 0.10, 1e-9);
+  EXPECT_FALSE(spec.groundOk(kWallX, kMidY)) << "턱 위에는 서지 못한다";
+  for (unsigned int k = 1; k <= 5; ++k) {   // 0.05 ~ 0.25 m
+    EXPECT_FALSE(spec.groundOk(kWallX - k, kMidY)) << "턱에서 " << k << " 칸";
+  }
+  EXPECT_TRUE(spec.groundOk(kWallX - 6, kMidY)) << "0.30 m 는 허용";
+
+  // 밟고넘기는 그대로다 — 0.10 m 는 올라탈 곳이라 여유를 두지 않는다
+  p.modal = Modal::RoverClimb;
+  const ProblemSpec climb(master_.get(), layer_terrain_, &model_, p);
+  EXPECT_TRUE(climb.groundOk(kWallX - 1, kMidY));
+  EXPECT_TRUE(climb.groundOk(kWallX, kMidY));
+}
+
+TEST_F(LayerHeightTest, StepOverChargesTheRisingEdgeOnce)
+{
+  // 4 cm 문턱 한 줄 (등급은 주행 가능 그대로). 밟고 올라서는 걸음에만 턱 값이 붙는다.
+  const unsigned int sill = kWallX - 4;
+  for (unsigned int my = 0; my < kNy; ++my) {
+    height_->setCost(sill, my, 4);   // 0.04 m
+  }
+  const auto edge = [](const ProblemSpec & spec, unsigned int from, unsigned int to) {
+      std::vector<ProblemSpec::Edge> out;
+      spec.neighbors(State{from, kMidY, GROUND, 0}, out);
+      for (const auto & e : out) {
+        if (e.next.mode == GROUND && e.next.mx == to && e.next.my == kMidY) {return e.acc;}
+      }
+      ADD_FAILURE() << from << " -> " << to << " 지상 전이가 없다";
+      return drobot_hybrid_planner::CostAccumulator{};
+    };
+  const drobot_hybrid_planner::CostAccumulator flat = model_.groundMove(kRes);
+
+  // 꺼져 있으면 (기본) 문턱은 평지와 같다 — 예전 동작
+  {
+    const ProblemSpec spec = makeHeightSpec();
+    ASSERT_NEAR(spec.terrain(sill, kMidY), 0.04, 1e-9);
+    ASSERT_TRUE(spec.groundOk(sill, kMidY));
+    const auto up = edge(spec, sill - 1, sill);
+    EXPECT_EQ(up.n_step, 0);
+    EXPECT_NEAR(up.eTotal(), flat.eTotal(), 1e-12);
+    EXPECT_NEAR(up.time_s, flat.time_s, 1e-12);
+  }
+
+  model_.setStepOver(true, 0.015, {0.02, 0.04, 0.05}, {0.0010, 0.0035, 0.0045}, {0.03, 0.23, 0.30});
+  const ProblemSpec spec = makeHeightSpec();
+  const auto up = edge(spec, sill - 1, sill);        // 올라선다
+  const auto down = edge(spec, sill, sill + 1);      // 내려온다
+  const auto far = edge(spec, sill - 3, sill - 2);   // 평지
+  EXPECT_EQ(up.n_step, 1);
+  EXPECT_NEAR(up.e_step, 0.0035, 1e-12);
+  EXPECT_NEAR(up.e_ground, flat.e_ground, 1e-12) << "거리 에너지는 그대로다";
+  EXPECT_NEAR(up.time_s, flat.time_s + 0.23, 1e-12);
+  EXPECT_EQ(down.n_step, 0);
+  EXPECT_NEAR(down.eTotal(), flat.eTotal(), 1e-12);
+  EXPECT_NEAR(down.time_s, flat.time_s, 1e-12);
+  EXPECT_EQ(far.n_step, 0);
+  EXPECT_NEAR(far.eTotal(), flat.eTotal(), 1e-12);
+}
+
 TEST_F(LayerHeightTest, UnknownHeightFallsBackToGrade)
 {
   // 높이 격자가 붙어 있어도 그 칸 높이를 모르면(255) 등급 대표값으로 읽는다
@@ -1075,6 +1149,37 @@ TEST_F(LayerHeightTest, AirBodyKeepsAwayFromTallObstacle)
   const int lf = lowestUsableLevel(body, far, kMidY);
   ASSERT_GE(lf, 0);
   EXPECT_NEAR(body.levelZ(static_cast<uint8_t>(lf)), 0.80, 1e-9);
+}
+
+TEST_F(LayerHeightTest, AirCheckByAltitudeMatchesLevelsAndBodyRadius)
+{
+  // airOkAtZ 는 airOkAt 과 같은 판정을 고도 값으로 받는다 — 스무딩의 직선 지름길이 쓴다.
+  // 2026-11-30 scn_tall · drone_only: 스무딩이 중심 칸의 높이만 봐서, 탐색이 몸체 반경만큼
+  // 떨어뜨려 놓은 비행 경로를 넘을 수 없는 벽 한 칸 옆(0.09 m)으로 다시 당겼다.
+  setWallHeight(1.00);
+  const unsigned int near = kWallX - 5;   // 0.25 m 옆 — 몸체 반경 0.35 m 안
+  const unsigned int far = kWallX - 8;    // 0.40 m 옆 — 밖
+  const ProblemSpec center = makeHeightSpec(0.10, false, 0.0);
+  const ProblemSpec body = makeHeightSpec(0.10, false, 0.35);
+  const double need = 1.00 + model_.minFlightClearance();
+
+  EXPECT_TRUE(center.airOkAtZ(near, kMidY, 0.80)) << "중심 칸만 보면 0.8 m 로 지난다";
+  EXPECT_FALSE(body.airOkAtZ(near, kMidY, 0.80)) << "몸체 반경 안에 1.0 m 벽이 있다";
+  EXPECT_FALSE(body.airOkAtZ(near, kMidY, need - 0.05));
+  EXPECT_TRUE(body.airOkAtZ(near, kMidY, need));
+  EXPECT_TRUE(body.airOkAtZ(far, kMidY, 0.80)) << "반경 밖이면 낮게 날아도 된다";
+  EXPECT_FALSE(body.airOkAtZ(far, kMidY, body.zMax() + 0.05)) << "천장 여유를 넘는 고도";
+  EXPECT_FALSE(body.airOkAtZ(kNx, kMidY, 0.80)) << "지도 밖";
+
+  // 후보 고도마다 airOkAt 과 같은 답
+  for (const unsigned int mx : {near, far, kWallX}) {
+    for (size_t lv = 0; lv < body.airLevels().size(); ++lv) {
+      EXPECT_EQ(
+        body.airOkAt(mx, kMidY, static_cast<uint8_t>(lv)),
+        body.airOkAtZ(mx, kMidY, body.levelZ(static_cast<uint8_t>(lv))))
+        << "mx " << mx << " level " << lv;
+    }
+  }
 }
 
 TEST_F(LayerHeightTest, AirBodyCannotSkimLethalWall)

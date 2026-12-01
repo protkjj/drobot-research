@@ -390,6 +390,11 @@ public:
   /// 지형 위 최소 여유를 지키고 천장 아래여야 한다.
   bool airOkAt(unsigned int mx, unsigned int my, uint8_t level) const;
 
+  /// 고도 z (m) 로 이 셀 위를 날 수 있는가 — airOkAt 과 같은 판정을 고도 값으로 받는다.
+  /// 탐색 밖에서 비행 구간을 검사하는 쪽(스무딩의 직선 지름길)이 쓴다. 판정이 한 곳에 있어야
+  /// 탐색이 지킨 조건(몸체 반경 air_body_radius, 관측 여부)을 뒤 단계가 다시 깨지 않는다.
+  bool airOkAtZ(unsigned int mx, unsigned int my, double z) const;
+
   /// 대각선 이동에서 모서리를 뚫고 지나가지 않는가.
   ///
   /// 8방향 격자의 고전적 함정(corner-cutting): (0,0)->(1,1) 대각 이동이

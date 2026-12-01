@@ -1,0 +1,2 @@
+world,planner,energy,n,started,succeeded,success_rate,failed_attempts,time_mean_s,time_std_s,energy_mean_wh,energy_std_wh
+scn_blocked,proposed,estimated_v1,1,1,1,1.0,0,73.12,,4.268,

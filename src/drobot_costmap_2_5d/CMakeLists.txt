@@ -57,6 +57,8 @@ if(BUILD_TESTING)
   target_link_libraries(test_rover_pose elevation_costmap_layer)
   ament_add_gtest(test_fov_truncation test/test_fov_truncation.cpp)
   target_link_libraries(test_fov_truncation elevation_costmap_layer)
+  ament_add_gtest(test_level_gate test/test_level_gate.cpp)
+  target_link_libraries(test_level_gate elevation_costmap_layer)
 endif()
 
 install(TARGETS elevation_costmap_layer

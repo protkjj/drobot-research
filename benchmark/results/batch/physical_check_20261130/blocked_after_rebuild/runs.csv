@@ -1,0 +1,2 @@
+world,planner,energy,repeat,attempts,result,success,duration_s,distance_m,takeoffs,total_energy_wh,ground_energy_wh,flight_energy_wh,planner_time_s,flight_backend,air_time_s,flight_energy_sim_wh,json
+scn_blocked,proposed,estimated_v1,1,1,succeeded,True,73.12,18.285,1,4.268,0.484,3.784,0.766,gz_multicopter,13.26,2.132,scn_blocked__proposed__estimated_v1__r01_a1.json

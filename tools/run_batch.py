@@ -39,6 +39,10 @@
     --launch-args "..."       launch 에 넘길 인자 = DROBOT_LAUNCH_ARGS. 기본은
                               "use_prior_map:=true slam:=false" (비행이 들어가는 맵, RUN.md 3-D).
                               환경변수 DROBOT_LAUNCH_ARGS 가 있으면 그것이 기본이 된다
+    --flight-backend B        비행 구간을 어떻게 수행하나 = DROBOT_FLIGHT_BACKEND (RUN.md 3-G)
+                                sim             운동학 재생 — 로봇을 착륙점에 옮겨 놓는다 (기본)
+                                gz_multicopter  물리 비행 — 가상 로터로 실제로 난다. 로터 전력도 기록한다
+                              환경변수 DROBOT_FLIGHT_BACKEND 가 있으면 그것이 기본이 된다
     --run-timeout SEC         record_run 의 기록 시간 = DROBOT_RUN_TIMEOUT (안 주면 180)
     --summary none|team|경로  요약 한 줄(trial_summary)을 어디에 남길지 (기본 none)
                                 none  남기지 않는다 — 시험 삼아 돌릴 때
@@ -70,6 +74,12 @@ runs.csv 의 열
                       모델 값이다, 측정이 아니다 — 플래너의 에너지 모델을 실제로 간 궤적에
                       적용했다 (src/drobot_experiments/drobot_experiments/executed_energy.py)
     planner_time_s    목표를 보낸 뒤 첫 계획까지
+    flight_backend    그 실행의 mode_manager 가 쓴 비행 백엔드 (기록에 적힌 값)
+    air_time_s        떠 있던 시간의 합 — 물리 비행에서만 (odom 의 높이로 잰다)
+    flight_energy_sim_wh
+                      시뮬 가상 로터의 회전 속도로 잰 비행 에너지 — 물리 비행에서만. 시뮬 기체
+                      (2.7 kg, x500 급 모터 상수)의 값이라 위 모델 값(v1 추정)과 기준이 다르다.
+                      둘을 더하거나 바꿔 쓰지 않는다
     json              runs/ 안의 파일 이름
 
 aggregate.csv 의 열 (world · planner · energy 마다 한 줄)
@@ -114,7 +124,8 @@ ATTEMPT_OVERHEAD_S = 420.0
 RUN_FIELDS = ["world", "planner", "energy", "repeat", "attempts", "result", "success",
               "duration_s", "distance_m", "takeoffs",
               "total_energy_wh", "ground_energy_wh", "flight_energy_wh",
-              "planner_time_s", "json"]
+              "planner_time_s", "flight_backend", "air_time_s", "flight_energy_sim_wh", "json"]
+FLIGHT_BACKENDS = ["sim", "gz_multicopter"]
 AGG_FIELDS = ["world", "planner", "energy", "n", "started", "succeeded", "success_rate",
               "failed_attempts", "time_mean_s", "time_std_s",
               "energy_mean_wh", "energy_std_wh"]
@@ -151,8 +162,13 @@ def run_row(world: str, planner: str, energy: str, repeat: int, attempts: int,
     # 요약(trial_summary)과 같은 계산·반올림을 쓴다. 세트는 기록에 적힌 것(energy_set)이
     # 먼저고, 없으면 이 배치가 돌린 세트다. 플래너가 무엇이든 에너지는 그 세트로 매긴다.
     s = trial_summary.summarize(run, planner, 0, energy_set=energy)
+    air_time = ""
     try:
-        takeoffs = len(executed_energy.executed(run).hops)
+        hops = executed_energy.executed(run).hops
+        takeoffs = len(hops)
+        timed = [h.air_time_s for h in hops if h.air_time_s is not None]
+        if timed:
+            air_time = round(sum(timed), 2)
     except (executed_energy.EnergyUnavailable, IndexError, KeyError, TypeError, ValueError):
         takeoffs = ""
     row.update(result=run["result"], success=s["success"],
@@ -161,7 +177,10 @@ def run_row(world: str, planner: str, energy: str, repeat: int, attempts: int,
                total_energy_wh=s["total_energy_wh"],
                ground_energy_wh=s["ground_energy_wh"],
                flight_energy_wh=s["flight_energy_wh"],
-               planner_time_s=s["planner_time_s"])
+               planner_time_s=s["planner_time_s"],
+               flight_backend=run.get("flight_backend") or "",
+               air_time_s=air_time,
+               flight_energy_sim_wh=s["flight_energy_sim_wh"])
     return row
 
 
@@ -331,6 +350,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--launch-args",
                     default=os.environ.get("DROBOT_LAUNCH_ARGS", DEFAULT_LAUNCH_ARGS),
                     help=f'DROBOT_LAUNCH_ARGS (기본 "{DEFAULT_LAUNCH_ARGS}")')
+    ap.add_argument("--flight-backend", choices=FLIGHT_BACKENDS,
+                    default=os.environ.get("DROBOT_FLIGHT_BACKEND") or None,
+                    help="비행 구간 수행 방식 = DROBOT_FLIGHT_BACKEND. sim (운동학 재생, 기본) | "
+                         "gz_multicopter (물리 비행 — 가상 로터로 실제로 난다)")
     ap.add_argument("--run-timeout", type=float, default=None, metavar="SEC",
                     help="record_run 기록 시간 = DROBOT_RUN_TIMEOUT")
     ap.add_argument("--summary", default="none", metavar="none|team|PATH",
@@ -379,6 +402,11 @@ def attempt_env(a: argparse.Namespace, energy: str, json_path: Path) -> dict:
         env["DROBOT_RUN_SUMMARY"] = a.summary
     if a.run_timeout is not None:
         env["DROBOT_RUN_TIMEOUT"] = f"{a.run_timeout:g}"
+    # 비행 백엔드는 이 배치가 정한다 — 셸에 남아 있던 값이 섞이지 않게 안 줬으면 지운다.
+    if a.flight_backend:
+        env["DROBOT_FLIGHT_BACKEND"] = a.flight_backend
+    else:
+        env.pop("DROBOT_FLIGHT_BACKEND", None)
     return env
 
 
@@ -415,6 +443,10 @@ def run_one(a: argparse.Namespace, out: Path, world: str, planner: str, energy: 
     if recorded != energy:
         print(f"      ! 기록에 적힌 세트가 '{recorded}' 다 (돌린 세트 '{energy}') — "
               "원격의 sync.sh · record_run 이 옛것인지 확인할 것", flush=True)
+    wanted = a.flight_backend or "sim"
+    if row["flight_backend"] != wanted:
+        print(f"      ! 기록에 적힌 비행 백엔드가 '{row['flight_backend'] or '없음'}' 다 (돌리려던 것 "
+              f"'{wanted}') — mode_manager 가 떴는지, DROBOT_MM_ARGS 가 덮어썼는지 확인할 것", flush=True)
     wh = row["total_energy_wh"]
     print(f"      → {row['result']} · {row['duration_s']} s · {row['distance_m']} m · "
           f"이륙 {row['takeoffs']} · {'에너지 모름' if wh == '' else f'{wh} Wh'}"
@@ -480,7 +512,8 @@ def main(argv=None) -> int:
         "started": started_at.isoformat(timespec="seconds"), "finished": None,
         "worlds": a.worlds, "planners": a.planners, "energy": a.energy,
         "repeats": a.repeats, "retries": a.retries,
-        "launch_args": a.launch_args, "summary": a.summary,
+        "launch_args": a.launch_args, "flight_backend": a.flight_backend or "sim",
+        "summary": a.summary,
         "run_timeout_s": a.run_timeout, "attempt_timeout_s": a.attempt_timeout,
         "runs_planned": n_all, "resumed_with_done": len(rows), **git_state(),
     }
@@ -495,6 +528,8 @@ def main(argv=None) -> int:
              if plan["git_modified_tracked_files"] else ""))
     where = {"none": "남기지 않는다", "team": "data/trial_summary.csv (팀 기록)"}
     print(f"  launch 인자: {a.launch_args or '(없음)'}")
+    print(f"  비행 백엔드: {a.flight_backend or 'sim'}"
+          + (" (물리 비행 — 가상 로터)" if a.flight_backend == "gz_multicopter" else " (운동학 재생)"))
     print(f"  요약 한 줄: {where.get(a.summary, a.summary)}")
     print(f"  출력: {out}", flush=True)
 

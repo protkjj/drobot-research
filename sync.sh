@@ -17,6 +17,8 @@
 #       DROBOT_ENERGY=derived ./sync.sh run medium_open   <- 비행이 선택되는 세트
 #       DROBOT_ENERGY=estimated_v1 DROBOT_LAUNCH_ARGS="use_prior_map:=true slam:=false" \
 #         ./sync.sh run scn_mixed                         <- 추정 에너지 세트 + 상황별 맵 (RUN 3-D)
+#       DROBOT_FLIGHT_BACKEND=gz_multicopter   비행 구간을 가상 로터로 실제로 난다 (물리 비행, RUN 3-G).
+#                                  안 주면 운동학 재생(sim). 로터 전력도 같이 잰다 (energy_logger)
 #       DROBOT_RUN_JSON=<경로>     결과 JSON 을 둘 곳 (기본 benchmark/results/sim_<월드>_<세트>.json)
 #       DROBOT_RUN_SUMMARY=<경로>  요약 한 줄을 덧붙일 CSV (기본 data/trial_summary.csv, 빈 값이면 안 씀)
 #       같은 조합을 여러 번 돌리고 집계하려면 tools/run_batch.py (RUN 3-E)
@@ -155,11 +157,13 @@ stop_sim() {
   # 도 끈다 (2026-11-29). 'ros2 launch' 를 -9 로 죽이면 자식 노드는 따라 죽지 않아서,
   # 목록에 없던 start_goal_markers 가 띄울 때마다 하나씩 남았다 (9 번 띄워 7 개).
   # slam:=false 의 map->odom 항등 TF 가 남으면 다음 SLAM 실행에 섞인다.
+  # energy_logger 도 끈다 (2026-11-30) — 물리 비행 실행에서 띄운다 (do_run). 남으면 다음 실행의
+  # /battery_state 에 지난 실행의 소모량이 이어진다.
   # Gazebo(server+gui) + RViz + GPU 렌더링에 colcon 병렬 컴파일이 겹치면
   # 머신이 응답하지 않게 된다 (실제로 SSH 가 끊긴 적이 있다).
   echo "==> 시뮬레이션 종료 (빌드와 동시 실행 금지)"
   ssh "$REMOTE" "docker exec drobot_ros2 bash -c \
-    \"pkill -9 -f 'gz sim|ruby.*gz|rviz2|bridge_node|ros_gz|slam_toolbox|ekf_node|ros2 launch|robot_state_pub|controller_server|planner_server|bt_navigator|behavior_server|velocity_smoother|lifecycle_manager|waypoint_follower|smoother_server|map_server|amcl|component_container|mode_manager|record_run|transform_manager|mode_switch_executor|static_transform_publisher|start_goal_markers' 2>/dev/null\" || true"
+    \"pkill -9 -f 'gz sim|ruby.*gz|rviz2|bridge_node|ros_gz|slam_toolbox|ekf_node|ros2 launch|robot_state_pub|controller_server|planner_server|bt_navigator|behavior_server|velocity_smoother|lifecycle_manager|waypoint_follower|smoother_server|map_server|amcl|component_container|mode_manager|record_run|transform_manager|mode_switch_executor|static_transform_publisher|start_goal_markers|energy_logger' 2>/dev/null\" || true"
   sleep 2
 }
 
@@ -310,6 +314,17 @@ do_run() {
   [ -n "${DROBOT_RUN_GOAL:-}" ] && extra="$extra --goal $DROBOT_RUN_GOAL"
   [ -n "${DROBOT_RUN_TIMEOUT:-}" ] && extra="$extra --timeout $DROBOT_RUN_TIMEOUT"
 
+  # 비행 백엔드 (2026-11-30). 안 주면 mode_switch_params.yaml 의 기본값(sim — 운동학 재생)이다.
+  #   DROBOT_FLIGHT_BACKEND=gz_multicopter ./sync.sh run scn_blocked     <- 물리 비행 (RUN 3-G)
+  # 시뮬을 띄우기 전에 거른다 — 오타면 조용히 기본값으로 도는 대신 여기서 멈춘다.
+  local flight_backend="${DROBOT_FLIGHT_BACKEND:-}"
+  case "$flight_backend" in
+    ""|sim|gz_multicopter) ;;
+    *)
+      echo "오류: DROBOT_FLIGHT_BACKEND 는 sim 또는 gz_multicopter 다 ($flight_backend)" >&2
+      return 1 ;;
+  esac
+
   # 결과 JSON 을 둘 곳 (이 스크립트를 돌리는 쪽의 경로). 기본은
   # benchmark/results/sim_<월드>_<세트>.json 이고 돌릴 때마다 덮어쓴다.
   # 같은 조합을 여러 번 돌릴 때는(tools/run_batch.py) 실행마다 다른 이름을 준다 —
@@ -393,6 +408,8 @@ do_run() {
     stop_sim
     return 1
   fi
+  # 비행 백엔드는 방식의 값 뒤, DROBOT_MM_ARGS 앞에 둔다 — 손으로 준 -p backend:=... 가 여전히 이긴다.
+  [ -n "$flight_backend" ] && variant_mm="$variant_mm -p backend:=$flight_backend"
   mm_args="$(printf '%s %s' "$variant_mm" "$mm_args" | tr -s ' ')"
   mm_args="${mm_args# }"; mm_args="${mm_args% }"
 
@@ -403,6 +420,23 @@ do_run() {
         --params-file /app/src/drobot_mode_manager/config/mode_switch_params.yaml \
         -p use_sim_time:=true -p world:=$world $mm_args > /app/mode_manager.log 2>&1
     '"
+
+  # 물리 비행이면 로터 전력도 잰다 (FLIGHT_SIM_PLAN F-4). energy_logger 가 가상 로터의 회전 속도로
+  # /energy/air_power 를 내고, mode_manager 와 record_run 이 그것을 적분한다.
+  # mm_args 를 보는 이유: 백엔드를 DROBOT_MM_ARGS 로 준 실행에서도 같이 뜨게.
+  # raw 로그(100 Hz CSV)는 끄고 출력 폴더는 컨테이너의 /tmp 에 둔다 — 실행마다 data/ 에 폴더가 쌓이지 않게.
+  # 로그는 컨테이너 안 /tmp/energy_logger.log.
+  case " $mm_args " in
+    *"backend:=gz_multicopter "*)
+      echo "==> energy_logger 기동 (air_source:=rotor_sim — 로터 전력 기록)"
+      ssh "$REMOTE" "docker exec -d drobot_ros2 bash -lc '
+          source /opt/ros/jazzy/setup.bash && source /app/install/setup.bash
+          ros2 run drobot_energy_model energy_logger --ros-args \
+            --params-file /app/src/drobot_energy_model/config/reference_power.yaml \
+            -p use_sim_time:=true -p air_source:=rotor_sim \
+            -p raw_log_enabled:=false -p data_root:=/tmp/energy_logger > /tmp/energy_logger.log 2>&1
+        '" ;;
+  esac
 
   # record_run 도 시뮬과 같은 root 로 띄운다 (RUN 4-9).
   # 예전엔 -u 로 띄웠는데 ROS(DDS)가 다른 사용자끼리 통신하지 못해서

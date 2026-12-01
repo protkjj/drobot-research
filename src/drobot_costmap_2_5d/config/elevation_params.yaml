@@ -57,6 +57,10 @@ elevation_layer:
       # 3. 단차 — 인접 셀 간 고도 차이
       max_step_height: 0.05          # m
       # 주의: Phase 2에서 실물 드로봇으로 실측 후 보정 필요
+      # 짧은 턱은 경사로 보지 않는다 (2026-11-30). 둘레 이 반경(m) 안에서 max_step_height 이하만
+      # 오르면 경사 규칙을 적용하지 않고 단차 규칙만 본다 — 3x3 평면 경사는 수직 턱 h 를
+      # atan(h / 0.1 m) 로 읽어 2.7 cm 턱부터 15° 를 넘겼다. 0 이면 끔.
+      step_span: 0.25                # m — 바퀴 축간 거리 0.234 m. 그 안에 다른 단이 없어야 한다
 
     # ===== Cost 값 매핑 =====
     # Nav2 costmap 은 0~255 범위
@@ -76,6 +80,15 @@ elevation_layer:
     min_obstacle_height: -0.5        # m — 이보다 낮은 점은 노이즈로 간주
     max_obstacle_height: 3.0         # m — 천장 위는 무시
     max_sensor_range: 4.0            # m — D435i depth 유효 범위
+
+    # 몸체가 수평일 때만 센서 점을 넣는다 (2026-11-30).
+    # TF 는 EKF two_d_mode 라 몸체 기울기를 모른다. 턱을 넘는 동안(2 cm 문턱에서 ±4.9°)의 카메라 점은
+    # 앞쪽 바닥을 ±0.17 m 틀린 높이로 옮겨 로봇 앞을 막았다. 두 토픽을 다 비우면 끈다.
+    level_gate:
+      imu_topic: ""                  # sensor_msgs/Imu — 실물에서는 IMU 자세에서 기울기를 읽는다
+      odom_topic: "/odom"            # nav_msgs/Odometry — 시뮬의 /odom 은 Gazebo 가 낸 실제 자세 (scn_* 월드에는 /imu 가 없다)
+      max_tilt: 1.0                  # 도 — 이보다 기울면 그 시각의 센서 점을 버린다
+      window: 0.15                   # s — 센서 한 장의 촬영 시각 앞뒤로 보는 구간
 
     # ===== 동작 =====
     # 디버그용 높이맵 퍼블리시 (<layer>/elevation_grid, OccupancyGrid).

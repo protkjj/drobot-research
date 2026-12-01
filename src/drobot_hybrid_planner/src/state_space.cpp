@@ -258,7 +258,14 @@ bool ProblemSpec::groundObstacle(unsigned int mx, unsigned int my) const
   // 밟고넘기(0.7 m)에서는 0.5 m 상자가 장애물이 아니라 올라탈 곳이다.
   // LayerTerrainSource 는 master LETHAL 칸을 h_impassable 로 돌려주므로 벽도 걸린다.
   // 미관측 칸은 평지로 읽혀 장애물이 아니다 — '주행은 낙관' 과 같다.
-  return terrain_->heightAt(mx, my) > roverHLimit() + 1e-9;
+  if (terrain_->heightAt(mx, my) > roverHLimit() + 1e-9) {return true;}
+  // 높이는 낮아도 설 수 없는 지형 — 단차로 걸린 5~15 cm 턱 같은 것. 2026-11-30
+  //   실제 높이(ElevationHeightLayer)를 읽게 된 뒤로 '등급은 fly_over, 높이는 0.15 m 이하' 인
+  //   칸이 생겼다. groundOk 는 그 칸을 막는데(등급) 여기서는 높이만 봐서 여유를 두지 않았고,
+  //   경로가 10 cm 턱의 끝을 스쳐 로봇이 거기 끼었다 (돌아가는 길에서 185 s 시간 초과).
+  //   우회·하이브리드에서는 groundOk 와 같은 판정(등급)을 쓴다. 밟고넘기는 groundOk 가
+  //   높이만 보므로 여기서도 높이만 본다.
+  return !allowClimb() && !terrain_->roverTraversable(mx, my);
 }
 
 void ProblemSpec::updateClearance()
@@ -376,6 +383,11 @@ CostAccumulator ProblemSpec::groundEdge(
   CostAccumulator acc = allowClimb() ?
     model_->roverClimbMove(dist, terrain(nx, ny) - terrain(mx, my)) :
     model_->groundMove(dist);
+  // 낮은 턱(단차 한계 이하)을 밟고 올라서는 값 — 에너지 세트의 step_over 표. 꺼져 있으면 0 이라
+  // 예전과 같다. 밟고넘기 modal 은 위의 등반 비용이 높이차를 이미 센다.
+  if (!allowClimb() && model_->stepOverEnabled()) {
+    acc += model_->stepOver(terrain(nx, ny) - terrain(mx, my));
+  }
   // 경로 여유 — 두 칸 값의 평균 × 거리 (사다리꼴). 꺼져 있으면 0 이라 예전과 같다.
   acc.clearance_penalty =
     0.5 * (clearancePenaltyPerMeter(mx, my) + clearancePenaltyPerMeter(nx, ny)) * dist;
@@ -451,12 +463,17 @@ bool ProblemSpec::airObservedOk(unsigned int mx, unsigned int my) const
 
 bool ProblemSpec::airOkAt(unsigned int mx, unsigned int my, uint8_t level) const
 {
-  if (!inBounds(mx, my)) {return false;}
   if (level >= air_levels_.size()) {return false;}
+  return airOkAtZ(mx, my, air_levels_[level]);
+}
+
+bool ProblemSpec::airOkAtZ(unsigned int mx, unsigned int my, double z) const
+{
+  if (!inBounds(mx, my)) {return false;}
   // 미관측 칸은 높이 0(평지)으로 읽혀, 그 위로 가장 낮은 고도가 나왔다.
   // 실제로는 못 본 장애물이 있을 수 있다 — 높이를 모르면 날지 않는다.
   if (!airObservedOk(mx, my)) {return false;}
-  const double z = air_levels_[level];
+  // 높이는 몸체 반경 안의 최댓값이다 (airTerrain). 중심 칸만 보면 넘을 수 없는 벽 바로 옆을 지난다.
   const double h = airTerrain(mx, my);
   return z >= h + model_->minFlightClearance() - 1e-9 && z <= z_max_ + 1e-9;
 }

@@ -1,0 +1,46 @@
+{
+  "started": "2026-11-30T23:48:58",
+  "finished": "2026-12-01T01:52:43",
+  "worlds": [
+    "scn_sill",
+    "scn_curb"
+  ],
+  "planners": [
+    "proposed",
+    "rover_only",
+    "drone_only",
+    "shortest_hybrid"
+  ],
+  "energy": [
+    "estimated_v1"
+  ],
+  "repeats": 10,
+  "retries": 2,
+  "launch_args": "use_prior_map:=true slam:=false global_sensors:=false",
+  "flight_backend": "gz_multicopter",
+  "summary": "none",
+  "run_timeout_s": 330.0,
+  "attempt_timeout_s": 750.0,
+  "runs_planned": 80,
+  "resumed_with_done": 0,
+  "git_commit": "caa919cb20c035e42064e23f9a11cf52a8671887",
+  "git_modified_tracked_files": 0,
+  "runs_done": 80,
+  "failed_attempts": 1,
+  "runs_retried": 1,
+  "runs_not_started": 0,
+  "interrupted": false,
+  "energy_recomputed": [
+    {
+      "date": "2026-12-01",
+      "git_commit": "5972dca03aa859396cb71595311a371e2f49eb48",
+      "energy_cells_changed": 60,
+      "conditions_changed": [
+        "scn_sill · proposed",
+        "scn_sill · rover_only",
+        "scn_sill · shortest_hybrid"
+      ],
+      "max_change_wh": 0.004
+    }
+  ]
+}
