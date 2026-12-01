@@ -389,7 +389,9 @@ def launch_setup(context):
     # DWB 는 로봇에서 이 거리 안의 경로 끝을 지역 목표로 삼고, 그 점까지의 격자 거리(GoalDist)가 줄어드는 쪽으로 간다.
     # 경로가 얇은 벽 끝을 U 자로 돌면 2 m 앞의 경로 끝이 벽 건너편(옆 · 뒤)에 놓여, 경로를 따라 나아갈수록 그 거리가 늘어난다 —
     # 서 있는 것이 가장 낮은 점수가 되어 제자리에 선다 (2026-12-01, scn_wc_maze_perfect: 68 s 에 서서 705 s 시간 초과).
-    # 1.0 m 로 줄이면 지역 목표가 늘 경로의 바로 앞쪽에 있다.
+    # 줄이면 지역 목표가 늘 경로의 바로 앞쪽에 있다. 공개 맵은 1.2 m 로 돌린다 — 궤적이 내다보는 거리
+    # (sim_time 1.5 s x 0.4 m/s = 0.6 m) 에 PathAlign 의 앞점 0.5 m 를 더한 1.1 m 보다 길어야 속도가 줄지 않는다.
+    # 같은 맵에서 1.0 m 는 99.1 s (전진 명령 평균 0.34 m/s), 1.2 m 는 88.8 s (0.38 m/s) 였다.
     controller_lookahead = context.launch_configurations.get('controller_lookahead', '')
     if controller_lookahead:
         if planner not in methods:
@@ -791,7 +793,7 @@ def generate_launch_description():
             default_value='',
             description=(
                 '컨트롤러(DWB)가 한 번에 보는 경로의 길이 (m). 비우면 nav2 파일의 값(2.0 m). '
-                '벽 끝을 U 자로 도는 공개 맵에서는 1.0 을 준다 — 2.0 이면 그 자리에 선다.'
+                '벽 끝을 U 자로 도는 공개 맵에서는 1.2 를 준다 — 2.0 이면 그 자리에 서고, 1.1 보다 짧으면 느려진다.'
             ),
         ),
         DeclareLaunchArgument(
