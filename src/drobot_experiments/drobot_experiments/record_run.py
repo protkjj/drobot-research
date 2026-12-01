@@ -112,14 +112,16 @@ GOALS = {
     "scn_wc_maze_braid50":            (18.85, 18.85),
     "scn_wc_sc7a":                    (28.2, 21.2),
     "scn_wc_sc7b":                    (28.2, 21.2),
-    "scn_wc_rp2":                     (43.8, 29.9),
+    "scn_wc_rp2":                     (53.8, 33.0),
     "scn_wc_sc4_blocked":             (18.3, 11.1),
     "scn_wc_sc8_blocked":             (28.7, 19.0),
     "scn_wc_sc2a_blocked":            (29.6, 12.1),
     "scn_wc_sc3_blocked":             (21.2, 18.2),
     "scn_wc_maze_perfect_blocked":    (18.85, 18.85),
     "scn_wc_maze_braid50_blocked":    (18.85, 18.85),
-    "scn_wc_rp2_blocked":             (43.8, 29.9),
+    "scn_wc_rp2_lowered":             (53.8, 33.0),
+    "scn_wc_sc8_x15_low":             (43.05, 28.5),
+    "scn_wc_sc7b_steps":              (28.2, 21.2),
 }
 
 # Nav2 가 성공을 낸 뒤 로봇이 지상 모드로 돌아오기를 기다리는 상한 (s) — wait_until_grounded.

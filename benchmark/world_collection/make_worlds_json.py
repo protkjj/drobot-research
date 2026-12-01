@@ -13,6 +13,8 @@ worlds.json 은 원본(Apache-2.0)을 고친 것이다 — 벽 상자의 좌표�
     (처음에는 직선 거리가 가장 먼 쌍으로 잡았는데, SC3 는 복도를 곧장 가는 길이, RP2 는 아래쪽 벽을 따라 곧장 가는 길이 됐다 —
     맵의 구조를 지나지 않는다. 지상 경로의 길이로 바꾸면 SC3 는 막다른 가지 안으로, RP2 는 선반 사이를 지나 오른쪽 위로 간다.)
     미로는 시작 자세가 하나뿐이라 왼쪽 아래 모서리 칸 가운데 → 오른쪽 위 모서리 칸 가운데로 우리가 정했다 (칸 2.5 m).
+    창고 RP2 의 목표도 우리가 정했다 — 오른쪽 위 사무실의 안쪽 방 (SET_GOAL). 입구 S1 에서 가장 먼 방이고 문 둘(폭 1.2 m)을 지난다.
+    원본의 시작 자세 쌍(S1 → S2)으로는 선반 사이만 지나고 문을 지나지 않는다.
 
 지상 경로 (ground_path)
     벽 · 장애물에서 0.4 m 이상 떨어진 칸만 지나는 가장 짧은 길 — 0.1 m 격자, 여덟 방향. 플래너의 경로가 아니라
@@ -27,6 +29,14 @@ worlds.json 은 원본(Apache-2.0)을 고친 것이다 — 벽 상자의 좌표�
     Gazebo 에서 확인한 적이 없다. 양쪽 벽이 상자의 깊이 전체를 받치는 곳이어야 한다 (벽 끝에 걸치지 않는다).
     SC4 는 먼저 만든 변형(문마다 문턱 + 복도 바리케이드, scenario_defs.py)이 있어 여기서는 만들지 않는다.
     블록 들판 SC7a · SC7b 는 좁은 통로가 없어 만들지 않는다.
+
+RP2 의 변형 — 통로를 막는 대신 높이를 바꾼다 (rp2_variant)
+    위 규칙대로 선반 사이 통로에 바리케이드를 놓으면 옆 통로로 0.3 m 만 돌면 돼 아무 방식도 달라지지 않는다. 그래서
+    선반을 낮춘다    출발 - 목표 직선이 지나는 선반(높이 3 m, 긴 변 10 m 이상)을 0.5 m 로 — 넘을 수도 있고 돌아갈 수도 있는 장애물이 된다
+    문에 문턱        사무실의 문(같은 줄의 벽 조각 사이 1.5 m 이하의 틈) 둘에 4 cm 문턱 — 문 폭을 다 채우고 깊이는 벽 두께
+    선반을 1.2 m 로 낮추면 어느 방식도 넘지 않고(드론 only 만 그 위를 지난다), 0.5 m 면 최단거리 방식이 하나를 넘는다 (플래너만 돌린 결과).
+    사무실 바깥 문을 0.5 m 로 막아 제안 방식이 날게 하는 안은 쓰지 않았다 — 목표 바로 앞에서 막히면 제안 방식의 탐색이 창고 전체를
+    훑어 계획 한 번에 12 s 가 걸린다 (README).
 
 받은 파일은 읽기만 한다 (-I). 같은 폴더의 변환기(wc_to_heightmap.py)의 읽는 부분을 쓴다.
 """
@@ -67,6 +77,12 @@ SILL_AFTER = 4.0      # 문턱은 바리케이드에서 경로로 이만큼 넘�
 END_MARGIN = 1.5      # 출발 · 목표에서 경로로 이만큼 안쪽에만 둔다 (m)
 STRAIGHT_DEG = 20.0   # 앞뒤 1 m 사이의 방향 변화가 이보다 작은 곳에만 둔다 (도)
 NO_VARIANT = ('SC4_office_strip',)     # 먼저 만든 변형이 따로 있다 (scenario_defs.py)
+# 목표를 따로 정한 월드: (경로 이름, 출발 시작 자세, 목표) — 옮긴 좌표. RP2: 사무실 안쪽 방(x 51.4~56.3, y 29.0~36.9)의 가운데쯤
+SET_GOAL = {'RP2_industrial_warehouse': ('S1-office', 'S1', (53.8, 33.0))}
+# 높이를 바꾸는 변형을 쓰는 월드 (rp2_variant)
+HEIGHT_VARIANT = ('RP2_industrial_warehouse',)
+RACK_H, RACK_MIN_LEN, RACK_LOW_H = 3.0, 10.0, 0.5     # 선반: 이 높이 · 긴 변이 이 길이 이상 / 낮춘 높이
+DOOR_MAX_W, WALL_MAX_T = 1.5, 0.3                      # 문: 같은 줄의 벽 조각 사이 이 폭 이하의 틈 / 벽 조각의 두께 상한
 
 
 def r4(v):
@@ -190,6 +206,48 @@ def variant(boxes, size, path):
             'sill': list(box_s) + [SILL_H], 'sill_at_m': r4(s_s), 'sill_width_m': r4(w_s)}
 
 
+def segment_hits(b, p, q) -> bool:
+    """선분 p-q 가 상자 b 의 바닥 면을 지나는가 (Liang–Barsky)."""
+    t0, t1 = 0.0, 1.0
+    for d, lo, hi, s in ((q[0] - p[0], b[0], b[1], p[0]), (q[1] - p[1], b[2], b[3], p[1])):
+        if abs(d) < 1e-12:
+            if not lo <= s <= hi:
+                return False
+            continue
+        a, c = (lo - s) / d, (hi - s) / d
+        t0, t1 = max(t0, min(a, c)), min(t1, max(a, c))
+        if t0 > t1:
+            return False
+    return True
+
+
+def doors(boxes):
+    """문 [(x0, x1, y0, y1)] — 같은 줄 · 같은 높이의 얇은 벽 조각 둘 사이의 틈 가운데 폭 DOOR_MAX_W 이하인 것. 깊이는 벽 두께."""
+    out = []
+    for u, v in ((2, 0), (0, 2)):                                    # u: 벽 두께 축, v: 벽이 뻗는 축
+        lines = {}
+        for b in boxes:
+            if b[u + 1] - b[u] <= WALL_MAX_T + 1e-9 and b[v + 1] - b[v] > b[u + 1] - b[u]:
+                lines.setdefault((b[u], b[u + 1], b[4]), []).append((b[v], b[v + 1]))
+        for (lo, hi, _), segs in lines.items():
+            segs.sort()
+            for (_, a), (c, _) in zip(segs, segs[1:]):
+                if 1e-6 < c - a <= DOOR_MAX_W + 1e-9:
+                    out.append((r4(a), r4(c), r4(lo), r4(hi)) if v == 0 else (r4(lo), r4(hi), r4(a), r4(c)))
+    return sorted(out)
+
+
+def rp2_variant(boxes, start, goal, path):
+    """높이를 바꾸는 변형 {'lowered': [낮춘 선반 (새 높이)], 'sills': [문턱]} — 머리말의 'RP2 의 변형'."""
+    racks = [b for b in boxes if b[4] == RACK_H and max(b[1] - b[0], b[3] - b[2]) >= RACK_MIN_LEN and segment_hits(b, start, goal)]
+    on_route = [d for d in doors(boxes)                              # 지상 경로가 지나는 문만
+                if any(d[0] - 1e-9 <= x <= d[1] + 1e-9 and d[2] - 1e-9 <= y <= d[3] + 1e-9 for x, y in path)]
+    if not racks or not on_route:
+        raise SystemExit(f'RP2 의 변형: 낮출 선반 {len(racks)} 개 · 경로 위의 문 {len(on_route)} 개')
+    return {'lowered': [list(b[:4]) + [RACK_LOW_H] for b in racks], 'lowered_from_m': RACK_H,
+            'sills': [list(d) + [SILL_H] for d in on_route]}
+
+
 def world_entry(wdir: Path) -> dict:
     sdfs = sorted(wdir.glob('*.sdf'))
     if len(sdfs) != 1:
@@ -203,7 +261,13 @@ def world_entry(wdir: Path) -> dict:
     spawns = {i: [r4(float(x) - ox), r4(float(y) - oy)] for i, x, y in
               re.findall(r'\{id: (\w+), x: ([-\d.]+), y: ([-\d.]+)', (wdir / 'world.yaml').read_text(errors='replace'))}
     pairs = list(itertools.combinations(sorted(spawns), 2))
-    if pairs:
+    if wdir.name in SET_GOAL:                                        # 목표를 따로 정한 월드 — 시작 자세 쌍의 길이는 견주려고 같이 적는다
+        route, a, goal = SET_GOAL[wdir.name]
+        start, goal = spawns[a], list(goal)
+        path = ground_path(boxes, size, start, goal)
+        route_lengths = {f'{p[0]}-{p[1]}': r4(path_length(ground_path(boxes, size, spawns[p[0]], spawns[p[1]]))) for p in pairs}
+        route_lengths[route] = r4(path_length(path)) if path else -1.0
+    elif pairs:
         # 지상 경로가 가장 긴 쌍. 길이가 같으면 번호가 앞선 쌍
         paths = {p: ground_path(boxes, size, spawns[p[0]], spawns[p[1]]) for p in pairs}
         lengths = {p: (path_length(q) if q else -1.0) for p, q in paths.items()}
@@ -217,7 +281,10 @@ def world_entry(wdir: Path) -> dict:
         route_lengths = {route: r4(path_length(path))}
     if path is None:
         raise SystemExit(f'{wdir.name}: {route} 의 지상 경로가 없다')
-    var = None if wdir.name in NO_VARIANT else variant(boxes, size, path)
+    if wdir.name in HEIGHT_VARIANT:
+        var = rp2_variant(boxes, start, goal, path)
+    else:
+        var = None if wdir.name in NO_VARIANT else variant(boxes, size, path)
     return {'world': wdir.name, 'size': size, 'shift': [r4(-ox), r4(-oy)], 'route': route, 'start': start, 'goal': goal,
             'ground_path_m': route_lengths, 'spawns': spawns, 'heights': sorted({b[4] for b in boxes}),
             'variant': var, 'boxes': boxes}
@@ -251,7 +318,10 @@ def main() -> int:
         print(f"{name:22s} {w['world']:26s} {w['size'][0]:5.1f} x {w['size'][1]:4.1f} m  상자 {len(w['boxes']):3d}  "
               f"{w['route']}: {tuple(w['start'])} -> {tuple(w['goal'])}  지상 경로 {w['ground_path_m']}")
         v = w['variant']
-        if v:
+        if v and 'lowered' in v:
+            print(f"{'':22s} 변형: 선반 {len(v['lowered'])} 개를 {v['lowered_from_m']} -> {v['lowered'][0][4]} m 로 "
+                  f"{[b[:4] for b in v['lowered']]} · 문턱 {v['sills']}")
+        elif v:
             print(f"{'':22s} 변형: 바리케이드 {v['barricade']} (경로 {v['barricade_at_m']} m, 폭 {v['barricade_width_m']} m) · "
                   f"문턱 {v['sill']} (경로 {v['sill_at_m']} m, 폭 {v['sill_width_m']} m)")
         else:
