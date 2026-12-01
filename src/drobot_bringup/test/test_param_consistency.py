@@ -26,6 +26,7 @@
 """
 
 from pathlib import Path
+import re
 
 import pytest
 import yaml
@@ -60,6 +61,9 @@ PHYSICAL_FILE = ROOT / 'src/drobot_description/config/robot_physical.yaml'
 MODE_SWITCH_FILE = ROOT / 'src/drobot_mode_manager/config/mode_switch_params.yaml'
 BENCH_ASSUMPTIONS = ROOT / 'benchmark/config/benchmark_assumptions.yaml'
 PLANNER_VARIANTS = ROOT / 'src/drobot_bringup/config/planner_variants.yaml'
+PLANNER_FILE = ROOT / 'src/drobot_hybrid_planner/config/hybrid_astar_params.yaml'
+PLANNER_SOURCE = ROOT / 'src/drobot_hybrid_planner/src/hybrid_astar_planner.cpp'
+ELEVATION_SOURCE = ROOT / 'src/drobot_costmap_2_5d/src/elevation_layer.cpp'
 
 COSTMAPS = ('local_costmap', 'global_costmap')
 
@@ -76,6 +80,13 @@ ALLOWED_ELEVATION_OVERRIDES = {
         False, '복구 동작이 지형 기억과 prior map 을 지우지 않게 (310de31)'),
     ('global_costmap', 'publish_elevation_grid'): (
         True, 'RViz 확인용'),
+}
+
+# 키: (nav2_params 에 있어야 하는 값, 이유) — 패키지의 플래너 예제(hybrid_astar_params.yaml)와 달라도 되는 것
+ALLOWED_PLANNER_OVERRIDES = {
+    'failure_dump_dir': (
+        'dumps/planfail', "실험은 '해 없음' 순간의 지도를 남긴다. 예제는 끔(빈 값) — 가져다 쓰는 쪽의 "
+        '실행 위치에 폴더를 만들지 않게'),
 }
 
 # 결론을 좌우하는 값 — 이 키들이 비교 대상에서 빠지면 검사가 무의미해진다
@@ -159,6 +170,72 @@ def test_elevation_block_matches_package_config(name, costmap):
     assert not bad, (f'{NAV2_FILES[name].name} 의 {costmap} elevation_layer 가 '
                      'elevation_params.yaml 과 다르다. 의도된 차이면 '
                      'ALLOWED_ELEVATION_OVERRIDES 에 이유와 함께 넣을 것:\n' + '\n'.join(bad))
+
+
+def test_elevation_example_lists_exactly_the_keys_the_layer_reads():
+    """
+    패키지의 레이어 예제(elevation_params.yaml)에 적힌 키는 ElevationLayer 가 읽는 것이고, 읽는 키는 예제에 다 있다.
+
+    2026-12-01 에 보니 레이어가 읽는 키 여덟(prior_map · rover_pose.* 등)이 예제에 없었다.
+    """
+    in_code = set(re.findall(r'getParam\(\s*node,\s*p \+ "([a-z_.]+)"', ELEVATION_SOURCE.read_text()))
+    assert len(in_code) >= 30, f'코드에서 찾은 키가 {len(in_code)} 개뿐이다 — 읽는 방식이 바뀌었나'
+    in_file = set(_leaves(_load(ELEVATION_FILE)['elevation_layer']['ros__parameters']))
+    unread = sorted(in_file - in_code)
+    assert not unread, f'레이어가 읽지 않는 키가 예제에 있다: {unread}'
+    absent = sorted(in_code - in_file)
+    assert not absent, f'레이어가 읽는데 예제에 없는 키: {absent}'
+    for costmap in COSTMAPS:
+        for name, path in NAV2_FILES.items():
+            used = set(_leaves(_elevation_block(_load(path), costmap))) - {'plugin'}
+            assert not (used - in_code), (f'{path.name} 의 {costmap} elevation_layer 에 레이어가 읽지 않는 키가 있다 '
+                                          f'— 적어 둔 값이 쓰이지 않는다: {sorted(used - in_code)}')
+
+
+def _planner_block(nav2: dict) -> dict:
+    return nav2['planner_server']['ros__parameters']['GridBased']
+
+
+def _planner_keys_in_code() -> set:
+    """플래너가 읽는 파라미터 이름 — configure() 의 getD · getS · getB · getI(node, p + "이름", ...)."""
+    return set(re.findall(r'get[DSBI]\(\s*node,\s*p \+ "([a-z_]+)"', PLANNER_SOURCE.read_text()))
+
+
+def test_planner_example_lists_exactly_the_keys_the_planner_reads():
+    """
+    패키지의 플래너 예제(hybrid_astar_params.yaml)에 적힌 키는 플래너가 읽는 것이고, 플래너가 읽는 키는 예제에 다 있다.
+
+    2026-12-01 에 보니 예제에 코드가 읽지 않는 키가 다섯(heuristic_type 등) 있었고, 코드가 읽는 키 열아홉이
+    빠져 있었다. 예제는 플러그인을 가져다 쓰는 쪽이 보는 문서라 어긋나면 안 된다.
+    """
+    in_code = _planner_keys_in_code()
+    assert len(in_code) >= 30, f'코드에서 찾은 키가 {len(in_code)} 개뿐이다 — 읽는 방식이 바뀌었나'
+    in_file = set(_planner_block(_load(PLANNER_FILE))) - {'plugin'}
+    unread = sorted(in_file - in_code)
+    assert not unread, f'플래너가 읽지 않는 키가 예제에 있다 (이름이 바뀌었거나 없어진 파라미터): {unread}'
+    absent = sorted(in_code - in_file)
+    assert not absent, f'플래너가 읽는데 예제에 없는 키: {absent}'
+
+
+@pytest.mark.parametrize('name', sorted(NAV2_FILES))
+def test_planner_block_matches_package_config(name):
+    """nav2_params 의 GridBased 블록은 패키지의 플래너 예제와 같아야 한다 (의도된 차이 제외)."""
+    pkg = _leaves(_planner_block(_load(PLANNER_FILE)))
+    nav2 = _leaves(_planner_block(_load(NAV2_FILES[name])))
+    assert len(nav2) >= 25, f'비교 대상 키가 {len(nav2)} 개뿐이다 — 구조가 바뀌었나'
+
+    unread = sorted(set(nav2) - _planner_keys_in_code() - {'plugin'})
+    assert not unread, (f'{NAV2_FILES[name].name} 의 GridBased 에 플래너가 읽지 않는 키가 있다 '
+                        f'— 적어 둔 값이 쓰이지 않는다: {unread}')
+    absent = sorted(set(nav2) - set(pkg))
+    assert not absent, f'{NAV2_FILES[name].name} 의 GridBased 에 있는데 예제에 없는 키: {absent}'
+
+    for key, (want, why) in ALLOWED_PLANNER_OVERRIDES.items():
+        assert nav2.get(key) == want, (
+            f'GridBased.{key} 는 {want!r} 여야 한다 ({why}). 지금 {nav2.get(key)!r}')
+    bad = _diff(pkg, nav2, set(nav2) - set(ALLOWED_PLANNER_OVERRIDES))
+    assert not bad, (f'{NAV2_FILES[name].name} 의 GridBased 가 hybrid_astar_params.yaml 과 다르다. '
+                     '의도된 차이면 ALLOWED_PLANNER_OVERRIDES 에 이유와 함께 넣을 것:\n' + '\n'.join(bad))
 
 
 def test_ssot_constants():
