@@ -27,31 +27,35 @@ Tested with ROS 2 Jazzy, Nav2 1.3.11 and Ubuntu 24.04 (GCC 13). It has been veri
 
 Not included in these four packages: **the node that actually takes off, flies and lands.** The planner only
 decides where. You need a node that follows the contract in
-[What the flight executor must do](#what-the-flight-executor-must-do). In this repository `drobot_mode_manager`
-does that job, for the simulated robot only.
+[What the flight executor must do](#what-the-flight-executor-must-do). In the research repository
+([drobot-research](https://github.com/protkjj/drobot-research)) the `drobot_mode_manager` package does that job, for the simulated robot only.
 
 ## Build
 
-The repository root is itself the colcon workspace (the packages are under `src/`). Build only the four packages:
+Clone [drobot_nav2](https://github.com/protkjj/drobot_nav2) into the `src/` folder of a colcon workspace and build:
 
 ```bash
-rosdep install --from-paths src/drobot_msgs src/drobot_nav2_plugins src/drobot_costmap_2_5d src/drobot_hybrid_planner \
-    --ignore-src -r -y
+cd ~/ws/src
+git clone https://github.com/protkjj/drobot_nav2.git
+cd ~/ws
+rosdep install --from-paths src/drobot_nav2 --ignore-src -r -y
 colcon build --packages-up-to drobot_hybrid_planner drobot_costmap_2_5d
 source install/setup.bash
 ```
 
-To add them to an existing workspace, copy or link the four folders (`drobot_msgs`, `drobot_nav2_plugins`,
-`drobot_costmap_2_5d`, `drobot_hybrid_planner`) into its `src/` and use the same commands. The four packages
-depend only on each other and on ROS 2 / Nav2 packages.
+The four packages (`drobot_msgs`, `drobot_nav2_plugins`, `drobot_costmap_2_5d`, `drobot_hybrid_planner`) depend only
+on each other and on ROS 2 / Nav2 packages. They are developed in the research repository
+[drobot-research](https://github.com/protkjj/drobot-research), where the same four folders live under `src/`, and are exported
+from there to drobot_nav2.
 
-`test_nav2_params_file` reads the `drobot_bringup` configuration of this repository; it is skipped when the four
-packages are built on their own.
+`test_nav2_params_file` reads the Nav2 parameter files of the research repository's `drobot_bringup` package; it is
+skipped when that package is not next to this one.
 
 ## Configuration
 
 Three places in the Nav2 parameter file. A complete file with every value filled in is
-`src/drobot_bringup/config/navigation/nav2_params_hybrid_estimated_v1.yaml` (the one our experiments use).
+[`nav2_params_hybrid_estimated_v1.yaml`](https://github.com/protkjj/drobot-research/blob/main/src/drobot_bringup/config/navigation/nav2_params_hybrid_estimated_v1.yaml)
+in the research repository (the one our experiments use).
 
 ```yaml
 planner_server:
@@ -107,7 +111,7 @@ configuration time.
 
 All parameters live under the plugin name (`GridBased.` above). The values we use are in
 [`config/hybrid_astar_params.yaml`](config/hybrid_astar_params.yaml); the comments in that file are in Korean, so
-this table is the English reference. A test in this repository
+this table is the English reference. A test in the research repository
 (`src/drobot_bringup/test/test_param_consistency.py`) fails if this table, that file and the parameters the code
 reads drift apart.
 
@@ -233,7 +237,7 @@ the path (Wh).
 
 ## Behaviour and limitations
 
-- **Planning time.** The basic maps of this repository (20 x 6 m to 27 x 17 m, 5 cm cells) were run with
+- **Planning time.** The basic maps of the research repository (20 x 6 m to 27 x 17 m, 5 cm cells) were run with
   `timeout: 2.0`. Larger maps need more: the public maps (the largest is a 57 x 37 m warehouse) were run with
   8 to 12 s. It is slowest when a wall that must be flown over lies close to the goal. In one such candidate map
   a single plan took 12 to 13 s and 1.7 to 1.9 million expansions, because the heuristic does not know that at
@@ -266,7 +270,7 @@ colcon test --packages-select drobot_hybrid_planner && colcon test-result --verb
 | `test_state_space` | Neighbour generation, clearances, the flight-distance limit, reading terrain and heights from layers |
 | `test_path_msg` | Filling in the path and its orientations, take-off and landing poses |
 | `test_costmap_terrain_contract` | The cost-to-terrain contract measured against a real `InflationLayer` |
-| `test_nav2_params_file` | Brings the planner up with this repository's Nav2 parameter files (only when `drobot_bringup` is next to it) |
+| `test_nav2_params_file` | Brings the planner up with the research repository's Nav2 parameter files (only when its `drobot_bringup` package is next to this one) |
 
 ## License
 

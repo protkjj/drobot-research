@@ -48,8 +48,8 @@ Change `plugin` to the wrapper and put the original value into `inner_plugin`.
 
 ## `/mode_state`
 
-The state that the flight executor publishes continuously as `std_msgs/String` (in this repository
-`drobot_mode_manager` publishes it every time it receives `/odom`).
+The state that the flight executor publishes continuously as `std_msgs/String` (in the research repository,
+[drobot-research](https://github.com/protkjj/drobot-research), `drobot_mode_manager` publishes it every time it receives `/odom`).
 
 | Value | Meaning | These plugins |
 |---|---|---|

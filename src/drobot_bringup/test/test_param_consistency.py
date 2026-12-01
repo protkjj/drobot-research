@@ -174,6 +174,22 @@ def test_elevation_block_matches_package_config(name, costmap):
                      'ALLOWED_ELEVATION_OVERRIDES 에 이유와 함께 넣을 것:\n' + '\n'.join(bad))
 
 
+def test_release_license_is_the_repository_license():
+    """내보내는 저장소(drobot_nav2)의 LICENSE 는 이 저장소의 것과 같은 파일이어야 한다 (release/drobot_nav2/ 가 그 루트가 된다)."""
+    assert (ROOT / 'release/drobot_nav2/LICENSE').read_bytes() == (ROOT / 'LICENSE').read_bytes()
+
+
+def test_release_readme_links_point_at_exported_paths():
+    """내보내는 저장소의 첫 화면(release/drobot_nav2/README.md)이 가리키는 파일이 내보낸 뒤의 자리에 있다."""
+    text = (ROOT / 'release/drobot_nav2/README.md').read_text()
+    for target in re.findall(r'\]\(([^)#]+)(?:#[^)]*)?\)', text):
+        if target.startswith('http'):
+            continue
+        # 내보내면 src/<패키지> 가 루트의 <패키지> 가 되고 release/drobot_nav2/<파일> 이 루트의 <파일> 이 된다
+        here = ROOT / 'src' / target if target.split('/')[0].startswith('drobot_') else ROOT / 'release/drobot_nav2' / target
+        assert here.exists(), f'release/drobot_nav2/README.md 의 링크 {target} 가 가리키는 것이 없다'
+
+
 def _elevation_keys_in_code() -> set:
     """ElevationLayer 가 읽는 파라미터 이름 — onInitialize() 의 getParam(node, p + "이름", ...)."""
     return set(re.findall(r'getParam\(\s*node,\s*p \+ "([a-z_.]+)"', ELEVATION_SOURCE.read_text()))

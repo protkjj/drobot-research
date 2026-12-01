@@ -47,8 +47,8 @@ step height.
 All parameters live under the layer name. The values we use are in
 [`config/elevation_params.yaml`](config/elevation_params.yaml); the comments in that file are in Korean, so this
 table is the English reference. Joint names, the camera field of view and the topics are those of our robot and
-must be changed for yours. A test in this repository (`src/drobot_bringup/test/test_param_consistency.py`) fails
-if this table, that file and the parameters the code reads drift apart.
+must be changed for yours. A test in the research repository (`src/drobot_bringup/test/test_param_consistency.py`)
+fails if this table, that file and the parameters the code reads drift apart.
 
 <!-- params:elevation -->
 | Parameter | Unit | Meaning |
@@ -99,7 +99,8 @@ sensor data keeps being accepted afterwards.
 ```
 
 The resolution may differ from the costmap's (when several cells fall into one, the highest value is kept). The
-tool that produces such a file from the SDF worlds of this repository is `tools/sdf_to_heightmap.py`.
+research repository ([drobot-research](https://github.com/protkjj/drobot-research)) has a tool that produces such a file
+from its SDF worlds: [`tools/sdf_to_heightmap.py`](https://github.com/protkjj/drobot-research/blob/main/tools/sdf_to_heightmap.py).
 
 ## ElevationHeightLayer
 

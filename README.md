@@ -57,6 +57,8 @@ src/
 | `drobot_nav2_plugins` | [src/drobot_nav2_plugins/README.md](src/drobot_nav2_plugins/README.md) |
 | `drobot_msgs` | [src/drobot_msgs/README.md](src/drobot_msgs/README.md) |
 
+네 패키지만 담은 저장소는 [drobot_nav2](https://github.com/protkjj/drobot_nav2) 다. 이 저장소에서 내보낸 것이고 (`tools/export_plugin_repo.sh`), 그쪽을 직접 고치지 않는다 — 그 첫 화면은 `release/drobot_nav2/` 에 있다.
+
 시뮬 실험을 돌리는 법과 결과는 [RUN.md](RUN.md) 에 있다.
 
 ## 사전 요구사항
