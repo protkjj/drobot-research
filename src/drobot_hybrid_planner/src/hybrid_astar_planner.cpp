@@ -754,6 +754,25 @@ CostAccumulator HybridAStarPlanner::groundSegmentCost(
 
   if (!spec_->allowClimb()) {
     CostAccumulator acc = energy_.groundMove(d);
+    if (energy_.stepOverEnabled()) {
+      // 낮은 턱을 밟고 올라서는 값 — ProblemSpec::groundEdge 와 같은 규칙을 직선에도 적용한다.
+      // 빠뜨리면 스무딩이 '턱 값이 없는 직선' 을 더 싸다고 본다.
+      // 아래 등반 계산과 같은 간격으로 센다.
+      const double res = costmap_->getResolution();
+      const int n = std::max(1, static_cast<int>(std::lround(d / res)));
+      unsigned int mx, my;
+      double prev_h = 0.0;
+      if (costmap_->worldToMap(a.x, a.y, mx, my)) {prev_h = spec_->terrain(mx, my);}
+      for (int i = 1; i <= n; ++i) {
+        const double t = static_cast<double>(i) / n;
+        double h = prev_h;
+        if (costmap_->worldToMap(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, mx, my)) {
+          h = spec_->terrain(mx, my);
+        }
+        acc += energy_.stepOver(h - prev_h);
+        prev_h = h;
+      }
+    }
     acc.clearance_penalty = clearance_cost;
     return acc;
   }
@@ -1081,12 +1100,12 @@ nav_msgs::msg::Path HybridAStarPlanner::createPlan(
     logger_,
     "경로 생성: C=%.4f (E=%.3fWh T=%.1fs 전환=%d 여유비용=%.3f) | %zu 노드 확장, %zu 점, %.3fs | "
     "고도 후보 %s | 시작 뒤처짐 %.2f m, 앞 %zu 점 잘라냄 | "
-    "지상 %.2f m (%.3fWh) 비행 %.2f m (%.3fWh) 수직 %.2f m 전환에너지 %.3fWh",
+    "지상 %.2f m (%.3fWh) 비행 %.2f m (%.3fWh) 수직 %.2f m 전환에너지 %.3fWh 턱 %d 회 (%.4fWh)",
     final_cost, final_acc.eTotal(), final_acc.time_s, final_acc.nSwitches(),
     final_acc.clearance_penalty,
     r.n_expanded, wps.size(), elapsed, levelsText(spec_->airLevels()).c_str(), lag_m, trimmed,
     final_acc.dist_ground, final_acc.e_ground, final_acc.dist_air, final_acc.eAir(),
-    final_acc.dist_vert, final_acc.e_switch);
+    final_acc.dist_vert, final_acc.e_switch, final_acc.n_step, final_acc.e_step);
 
   // 탐색은 timeout 안에 끝나도 후처리가 늦으면 전체가 제약을 넘는다.
   // 조용히 넘어가면 실시간성 위반을 놓치므로 경고를 남긴다.

@@ -701,6 +701,24 @@ planner_server:
         max_height: 0.7
         energy_per_height_m: 0.1074
         speed_factor: 0.4
+
+      # ===== 낮은 턱 밟고 지나가기 (step_over, 단차 한계 0.05 m 이하) =====
+      # 지상 주행 중 지형 높이가 한 번에 min_rise 이상 올라가는 자리마다 한 번 더한다 (내려갈 때는 0).
+      # 표의 높이 사이는 직선으로 잇고, 첫 높이 아래는 0 에서 첫 점까지, 마지막 높이 위는 마지막 값이다.
+      # 플래너의 비용(EnergyModel::stepOver)과 실행 에너지(executed_energy.py)가 같은 표를 읽는다.
+      # 실측이 아니라 추정이다:
+      #   에너지    = m·g·h / 0.5 (3.2 kg → 0.0174 Wh/m) + 주행 전력 29 W x 추가 시간
+      #               (효율 0.5 는 mode_switch.energy_per_altitude_meter 와 같은 가정)
+      #   추가 시간 = Gazebo 에서 잰 값 (v0 시뮬 모델, 깊이 0.2 m 문턱):
+      #               2 cm 0.03 s (Nav2 없이 곧장 몰았을 때), 4 cm 0.23 s (턱 배치 30 회),
+      #               5 cm 는 4 cm 와 7 cm (0.45 s) 사이를 이은 값
+      # 숫자는 소수점을 붙여 적는다 — 정수 배열로 읽히면 플래너가 뜨지 않는다.
+      step_over:
+        enabled: true
+        min_rise: 0.015                        # m — 이보다 작은 높이 변화는 턱으로 보지 않는다
+        heights: [0.02, 0.04, 0.05]            # m
+        energy_wh: [0.0006, 0.0026, 0.0033]    # Wh — 한 번 올라설 때
+        extra_time_s: [0.03, 0.23, 0.30]       # s
       mode_switch:
         takeoff_energy: 1.007
         takeoff_time: 5.0

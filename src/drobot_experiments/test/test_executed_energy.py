@@ -284,6 +284,121 @@ def test_set_name_maps_to_file(cfg):
     assert ee.known_sets(cfg) == ["default", "t1"]
 
 
+# ---------------------------------------------------------------------------
+# 낮은 턱 밟고 지나가기 (step_over)
+# ---------------------------------------------------------------------------
+STEP = ee.StepOver(0.015, (0.02, 0.04, 0.05), (0.0010, 0.0035, 0.0045), (0.03, 0.23, 0.30))
+
+
+def sill_map(folder: Path, name: str = "t", h: float = 0.04):
+    """10 x 4 m 바닥에 x 4.0~4.2 m 문턱 하나 (0.05 m 격자, 저장소의 .heightmap 과 같은 형식)."""
+    nx, ny, res = 200, 80, 0.05
+    row = " ".join(f"{h if 4.0 <= (i + 0.5) * res < 4.2 else 0.0:.4f}" for i in range(nx))
+    (folder / f"{name}.heightmap").write_text(
+        "# test\n" + f"{nx} {ny} {res:.6f} 0.000000 0.000000\n" + "\n".join([row] * ny) + "\n")
+    return ee.load_heightmap(name, folder)
+
+
+def test_step_table_matches_planner_rule():
+    """플래너(EnergyModel::stepOver)의 단위 테스트와 같은 값이어야 한다."""
+    assert STEP.energy(0.04) == pytest.approx(0.0035)
+    assert STEP.extra_time(0.04) == pytest.approx(0.23)
+    assert STEP.energy(0.03) == pytest.approx(0.00225)          # 점 사이는 직선
+    assert STEP.extra_time(0.03) == pytest.approx(0.13)
+    assert STEP.energy(0.016) == pytest.approx(0.0010 * 0.8)    # 첫 높이 아래는 0 에서 첫 점까지
+    assert STEP.energy(0.10) == pytest.approx(0.0045)           # 마지막 높이 위는 마지막 값
+    for rise in (0.0, 0.01, 0.0149, -0.04):
+        assert STEP.energy(rise) == 0.0 and STEP.extra_time(rise) == 0.0
+    with pytest.raises(ValueError):
+        ee.StepOver(0.015, (0.04, 0.02), (0.001, 0.002), (0.03, 0.23))
+    with pytest.raises(ValueError):
+        ee.StepOver(0.015, (0.02, 0.04), (0.001,), (0.03, 0.23))
+    # 주행 전력만 바꾼 세트: 에너지에서 '전력 x 추가 시간' 몫만 달라진다
+    other = STEP.with_drive_power(33.0, 45.0)
+    assert other.energy(0.04) == pytest.approx(0.0035 + 12.0 * 0.23 / 3600.0)
+    assert other.extra_time(0.04) == pytest.approx(0.23)
+
+
+def test_step_energy_counts_each_climb_once(cfg, tmp_path):
+    """문턱을 밟고 올라설 때 한 번만 센다 — 내려올 때, 날아 넘을 때, 서 있을 때는 세지 않는다."""
+    import dataclasses
+    hm = sill_map(tmp_path)
+    assert hm is not None and hm.height(hm.cell(4.1, 2.0)) == pytest.approx(0.04)
+    plain = ee.load_coefficients("t1", cfg)
+    coeff = dataclasses.replace(plain, step_over=STEP)
+
+    once = Track(1.0, 2.0).wait(1.0).drive_to(9.0, 2.0).run(energy_set="t1")
+    e = ee.energy(once, coeff, hm)
+    assert e.step_rises_m == pytest.approx((0.04,))
+    assert e.step_wh == pytest.approx(0.0035)
+    assert e.ground_wh == pytest.approx(G * 8.0 + 0.0035)       # 턱 에너지는 지상 에너지에 들어간다
+    assert e.total_wh == pytest.approx(e.ground_wh)
+    # 표가 없는 세트이거나 높이맵을 받지 못하면 예전과 같다
+    assert ee.energy(once, plain, hm).ground_wh == pytest.approx(G * 8.0)
+    assert ee.energy(once, coeff).step_wh == 0.0
+
+    # 비스듬히 넘어도 한 번, 넘어갔다 돌아오면 두 번
+    diag = Track(1.0, 0.5).drive_to(9.0, 3.5).run(energy_set="t1")
+    assert len(ee.energy(diag, coeff, hm).step_rises_m) == 1
+    back = Track(1.0, 2.0).drive_to(9.0, 2.0).drive_to(1.0, 2.0).run(energy_set="t1")
+    assert len(ee.energy(back, coeff, hm).step_rises_m) == 2
+
+    # 문턱 가장자리에 걸쳐 서서 떠는 동안은 세지 않는다
+    edge = Track(1.0, 2.0).drive_to(3.999, 2.0).hover(3.0, jitter=0.003).drive_to(9.0, 2.0)
+    assert len(ee.energy(edge.run(energy_set="t1"), coeff, hm).step_rises_m) == 1
+
+    # 문턱 위를 날아 넘으면 0
+    tr = Track(1.0, 2.0).drive_to(3.0, 2.0)
+    t_up = tr.t + 0.06
+    tr.fly_hop(5.0, 2.0).drive_to(9.0, 2.0)
+    flown = tr.run(energy_set="t1",
+                   takeoff_plans=[{"t": round(t_up, 6), "switches": plan((3.0, 2.0), (5.0, 2.0))}])
+    e = ee.energy(flown, coeff, hm)
+    assert len(e.executed.hops) == 1 and e.step_rises_m == () and e.step_wh == 0.0
+
+
+def test_step_energy_through_the_set_file(tmp_path):
+    """세트 파일의 step_over 를 읽고, 월드 이름으로 높이맵을 찾아 매긴다. 못 찾으면 세지 않고 남긴다."""
+    write_set(tmp_path, "s1", step_over={"enabled": True, "min_rise": 0.015,
+                                         "heights": [0.02, 0.04, 0.05],
+                                         "energy_wh": [0.0010, 0.0035, 0.0045],
+                                         "extra_time_s": [0.03, 0.23, 0.30]})
+    write_set(tmp_path, "s0", step_over={"enabled": False, "min_rise": 0.015, "heights": [0.05],
+                                         "energy_wh": [0.0], "extra_time_s": [0.0]})
+    assert ee.load_coefficients("s1", tmp_path).step_over == STEP
+    assert ee.load_coefficients("s0", tmp_path).step_over is None
+    sill_map(tmp_path, "t")
+    run = Track(1.0, 2.0).drive_to(9.0, 2.0).run(energy_set="s1")
+    e, why = ee.energy_for_run(run, config_dir=tmp_path, maps_dir=tmp_path)
+    assert e is not None, why
+    assert e.step_wh == pytest.approx(0.0035) and e.executed.notes == []
+    off, _ = ee.energy_for_run(dict(run, energy_set="s0"), config_dir=tmp_path, maps_dir=tmp_path)
+    assert off.step_wh == 0.0 and off.executed.notes == []
+    lost, _ = ee.energy_for_run(dict(run, world="nowhere"), config_dir=tmp_path, maps_dir=tmp_path)
+    assert lost.step_wh == 0.0 and any("높이맵" in n for n in lost.executed.notes)
+    # 표가 잘못된 세트는 계산하지 않는다 (그럴듯한 틀린 값을 내지 않는다)
+    write_set(tmp_path, "bad", step_over={"enabled": True, "heights": [0.04, 0.02],
+                                          "energy_wh": [0.001, 0.002], "extra_time_s": [0.03, 0.2]})
+    none, why = ee.energy_for_run(dict(run, energy_set="bad"), config_dir=tmp_path, maps_dir=tmp_path)
+    assert none is None and "step_over" in why
+
+
+def test_repo_step_over_tables():
+    """저장소의 세트: v1 · v0 는 켜져 있고 값이 유도식과 맞는다. default · derived 는 꺼져 있다."""
+    for name, mass, power in (("estimated_v1", 6.5, 33.0), ("estimated_v0", 3.2, 29.0)):
+        so = ee.load_coefficients(name).step_over
+        assert so is not None and so.heights == (0.02, 0.04, 0.05) and so.min_rise == 0.015
+        for h, e_wh, dt in zip(so.heights, so.energy_wh, so.extra_time_s):
+            # m g h / 0.5 + 주행 전력 x 추가 시간 — 파일에는 소수 넷째 자리까지 적는다
+            assert e_wh == pytest.approx(mass * 9.81 * h / 0.5 / 3600.0 + power * dt / 3600.0, abs=6e-5)
+    assert ee.load_coefficients("default").step_over is None
+    assert ee.load_coefficients("derived").step_over is None
+    # 실험 맵의 높이맵을 찾는다
+    assert ee.default_maps_dir() == REPO / "src" / "drobot_description" / "maps"
+    hm = ee.load_heightmap("scn_sill")
+    assert hm is not None and hm.height(hm.cell(10.0, 2.0)) == pytest.approx(0.04)
+
+
 def test_repo_sets_load():
     """저장소의 네 세트가 실제로 읽히고, 값이 파일에 적힌 것과 같다."""
     assert ee.default_config_dir() == REPO / "src" / "drobot_hybrid_planner" / "config"

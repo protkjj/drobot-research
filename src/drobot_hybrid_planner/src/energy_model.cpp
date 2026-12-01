@@ -7,6 +7,9 @@
 #include "drobot_hybrid_planner/energy_model.hpp"
 
 #include <algorithm>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
 #include <nav2_util/node_utils.hpp>
 
@@ -34,6 +37,15 @@ bool getBoolParam(
   nav2_util::declare_parameter_if_not_declared(
     node, name, rclcpp::ParameterValue(fallback));
   return node->get_parameter(name).as_bool();
+}
+
+std::vector<double> getArrayParam(
+  const rclcpp_lifecycle::LifecycleNode::SharedPtr & node,
+  const std::string & name)
+{
+  nav2_util::declare_parameter_if_not_declared(
+    node, name, rclcpp::ParameterValue(std::vector<double>{}));
+  return node->get_parameter(name).as_double_array();
 }
 }  // namespace
 
@@ -65,6 +77,15 @@ void EnergyModel::configure(
     getParam(node, p + "climb_mode.energy_per_height_m", rover_climb_wh_per_m_);
   rover_climb_speed_factor_ =
     getParam(node, p + "climb_mode.speed_factor", rover_climb_speed_factor_);
+
+  // 낮은 턱 밟고 지나가기 — 높이별 에너지 · 추가 시간 표. 블록이 없으면 꺼진 채다.
+  // 숫자는 소수점을 붙여 적는다 ([0.02, 0.04]) — 정수 배열로 읽히면 파라미터 형이 달라 멈춘다.
+  setStepOver(
+    getBoolParam(node, p + "step_over.enabled", step_enabled_),
+    getParam(node, p + "step_over.min_rise", step_min_rise_),
+    getArrayParam(node, p + "step_over.heights"),
+    getArrayParam(node, p + "step_over.energy_wh"),
+    getArrayParam(node, p + "step_over.extra_time_s"));
 
   takeoff_wh_ = getParam(node, p + "mode_switch.takeoff_energy", takeoff_wh_);
   takeoff_s_ = getParam(node, p + "mode_switch.takeoff_time", takeoff_s_);
@@ -106,6 +127,14 @@ void EnergyModel::configure(
     w_energy_, w_switch_, w_time_, eRef(), tRef(),
     alpha(), beta(), gamma(),
     rover_climb_max_h_, rover_climb_wh_per_m_, rover_climb_speed_factor_);
+  if (step_enabled_) {
+    RCLCPP_INFO(
+      node->get_logger(),
+      "EnergyModel: 턱 밟고 지나가기 — %zu 점 (%.3f~%.3f m), 가장 높은 점 %.4fWh +%.2fs, "
+      "%.3f m 미만은 세지 않는다",
+      step_heights_.size(), step_heights_.front(), step_heights_.back(),
+      step_energy_wh_.back(), step_extra_time_s_.back(), step_min_rise_);
+  }
 
   // 설정 충돌 경고 — 벤치마크에서 실제로 문제가 됐던 조합이다.
   // flight_clearance 는 플래너 쪽 파라미터라 여기서는 값을 모르지만,
@@ -153,6 +182,65 @@ CostAccumulator EnergyModel::roverClimbMove(double dist, double delta_h) const
 
   if (idle_enabled_) {
     a.e_ground = std::max(0.0, a.e_ground - idle_ground_w_ * a.time_s / 3600.0);
+  }
+  return a;
+}
+
+
+void EnergyModel::setStepOver(
+  bool enabled, double min_rise, const std::vector<double> & heights,
+  const std::vector<double> & energy_wh, const std::vector<double> & extra_time_s)
+{
+  if (enabled) {
+    // 조용히 0 으로 돌면 '턱 비용을 넣었다' 고 믿은 채 실험하게 된다 — 표가 이상하면 멈춘다.
+    bool ok = !heights.empty() && heights.size() == energy_wh.size() &&
+      heights.size() == extra_time_s.size() && min_rise >= 0.0;
+    for (size_t i = 0; ok && i < heights.size(); ++i) {
+      ok = heights[i] > (i == 0 ? 0.0 : heights[i - 1]) && energy_wh[i] >= 0.0 &&
+        extra_time_s[i] >= 0.0;
+    }
+    if (!ok) {
+      throw std::invalid_argument(
+              "EnergyModel: step_over 표가 잘못됐다 — heights · energy_wh · extra_time_s 는 "
+              "길이가 같고 비어 있지 않아야 하며, heights 는 0 보다 크고 커지는 순서여야 한다 "
+              "(값은 0 이상)");
+    }
+  }
+  step_enabled_ = enabled;
+  step_min_rise_ = min_rise;
+  step_heights_ = heights;
+  step_energy_wh_ = energy_wh;
+  step_extra_time_s_ = extra_time_s;
+}
+
+
+CostAccumulator EnergyModel::stepOver(double rise) const
+{
+  CostAccumulator a;
+  if (!step_enabled_ || rise < step_min_rise_ || rise <= 0.0) {return a;}
+
+  const std::vector<double> & h = step_heights_;
+  double e = 0.0, t = 0.0;
+  if (rise <= h.front()) {
+    // 표의 첫 높이 아래 — 0 에서 첫 점까지 직선 (높이가 0 으로 가면 값도 0 으로 간다)
+    const double k = rise / h.front();
+    e = k * step_energy_wh_.front();
+    t = k * step_extra_time_s_.front();
+  } else if (rise >= h.back()) {
+    // 표의 마지막 높이 위 — 마지막 값. 단차 한계를 넘는 칸은 애초에 주행 가능 칸이 아니다.
+    e = step_energy_wh_.back();
+    t = step_extra_time_s_.back();
+  } else {
+    const size_t j = static_cast<size_t>(std::upper_bound(h.begin(), h.end(), rise) - h.begin());
+    const double k = (rise - h[j - 1]) / (h[j] - h[j - 1]);   // h[j-1] < rise <= h[j]
+    e = step_energy_wh_[j - 1] + k * (step_energy_wh_[j] - step_energy_wh_[j - 1]);
+    t = step_extra_time_s_[j - 1] + k * (step_extra_time_s_[j] - step_extra_time_s_[j - 1]);
+  }
+  a.e_step = e;
+  a.time_s = t;
+  a.n_step = 1;
+  if (idle_enabled_) {
+    a.e_step = std::max(0.0, a.e_step - idle_ground_w_ * a.time_s / 3600.0);
   }
   return a;
 }

@@ -383,6 +383,11 @@ CostAccumulator ProblemSpec::groundEdge(
   CostAccumulator acc = allowClimb() ?
     model_->roverClimbMove(dist, terrain(nx, ny) - terrain(mx, my)) :
     model_->groundMove(dist);
+  // 낮은 턱(단차 한계 이하)을 밟고 올라서는 값 — 에너지 세트의 step_over 표. 꺼져 있으면 0 이라
+  // 예전과 같다. 밟고넘기 modal 은 위의 등반 비용이 높이차를 이미 센다.
+  if (!allowClimb() && model_->stepOverEnabled()) {
+    acc += model_->stepOver(terrain(nx, ny) - terrain(mx, my));
+  }
   // 경로 여유 — 두 칸 값의 평균 × 거리 (사다리꼴). 꺼져 있으면 0 이라 예전과 같다.
   acc.clearance_penalty =
     0.5 * (clearancePenaltyPerMeter(mx, my) + clearancePenaltyPerMeter(nx, ny)) * dist;

@@ -23,6 +23,8 @@
 
 #include <cmath>
 #include <memory>
+#include <stdexcept>
+#include <vector>
 
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
@@ -434,6 +436,95 @@ TEST_F(EnergyModelTest, EqualLengthPathsPreferLessFlight)
   const CostAccumulator detour = m.takeoff(0.8) + m.airMoveHorizontal(0.0, 0.8) + m.landing(0.8) +
     m.groundMove(5.05);
   EXPECT_LT(m.cost(fly5), m.cost(detour));
+}
+
+// ---------------------------------------------------------------------------
+// 낮은 턱 밟고 지나가기 (step_over)
+// Python 벤치마크에는 없는 항이다 (오프라인 모델에는 단차가 없다).
+// ---------------------------------------------------------------------------
+namespace
+{
+const std::vector<double> kStepH{0.02, 0.04, 0.05};
+const std::vector<double> kStepE{0.0010, 0.0035, 0.0045};
+const std::vector<double> kStepT{0.03, 0.23, 0.30};
+}  // namespace
+
+TEST_F(EnergyModelTest, StepOverIsOffByDefault)
+{
+  EXPECT_FALSE(model_.stepOverEnabled());
+  const CostAccumulator a = model_.stepOver(0.04);
+  EXPECT_EQ(a.n_step, 0);
+  EXPECT_NEAR(a.eTotal(), 0.0, 1e-15);
+  EXPECT_NEAR(a.time_s, 0.0, 1e-15);
+  EXPECT_NEAR(model_.cost(a), 0.0, 1e-15);
+}
+
+TEST_F(EnergyModelTest, StepOverReadsTheTable)
+{
+  model_.setStepOver(true, 0.015, kStepH, kStepE, kStepT);
+  ASSERT_TRUE(model_.stepOverEnabled());
+
+  // 표의 점 그대로
+  const CostAccumulator at4 = model_.stepOver(0.04);
+  EXPECT_EQ(at4.n_step, 1);
+  EXPECT_NEAR(at4.e_step, 0.0035, 1e-12);
+  EXPECT_NEAR(at4.time_s, 0.23, 1e-12);
+  EXPECT_NEAR(at4.e_ground, 0.0, 1e-15) << "거리 에너지는 groundMove 가 센다";
+  EXPECT_NEAR(at4.dist_ground, 0.0, 1e-15);
+
+  // 점 사이는 직선
+  const CostAccumulator at3 = model_.stepOver(0.03);
+  EXPECT_NEAR(at3.e_step, 0.00225, 1e-12);
+  EXPECT_NEAR(at3.time_s, 0.13, 1e-12);
+
+  // 첫 높이 아래는 0 에서 첫 점까지 직선, 마지막 높이 위는 마지막 값
+  const CostAccumulator low = model_.stepOver(0.016);
+  EXPECT_NEAR(low.e_step, 0.0010 * 0.8, 1e-12);
+  EXPECT_NEAR(low.time_s, 0.03 * 0.8, 1e-12);
+  const CostAccumulator high = model_.stepOver(0.10);
+  EXPECT_NEAR(high.e_step, 0.0045, 1e-12);
+  EXPECT_NEAR(high.time_s, 0.30, 1e-12);
+
+  // min_rise 아래와 내려가는 쪽은 0
+  for (double rise : {0.0, 0.01, 0.0149, -0.04}) {
+    const CostAccumulator z = model_.stepOver(rise);
+    EXPECT_EQ(z.n_step, 0) << "rise=" << rise;
+    EXPECT_NEAR(z.eTotal(), 0.0, 1e-15) << "rise=" << rise;
+    EXPECT_NEAR(z.time_s, 0.0, 1e-15) << "rise=" << rise;
+  }
+}
+
+TEST_F(EnergyModelTest, StepOverCostsLikeAnyOtherEnergyAndTime)
+{
+  model_.setStepOver(true, 0.015, kStepH, kStepE, kStepT);
+  const CostAccumulator flat = model_.groundMove(1.0);
+  const CostAccumulator with_step = model_.groundMove(1.0) + model_.stepOver(0.04);
+  // 턱 에너지 1 Wh 는 주행 에너지 1 Wh 와 같은 비용, 추가 시간도 주행 시간과 같은 비용이다
+  EXPECT_NEAR(
+    model_.cost(with_step) - model_.cost(flat),
+    model_.alpha() * 0.0035 + model_.gamma() * 0.23, 1e-12);
+  EXPECT_NEAR(with_step.eTotal() - flat.eTotal(), 0.0035, 1e-12);
+  EXPECT_NEAR(with_step.e_ground, flat.e_ground, 1e-15);
+
+  // 거리 목적(최단거리)은 턱 값을 보지 않는다 — 길이로 고르고 에너지로 잰다
+  model_.setObjective(Objective::Distance);
+  EXPECT_NEAR(model_.cost(with_step), model_.cost(flat), 1e-15);
+}
+
+TEST_F(EnergyModelTest, StepOverRejectsABrokenTable)
+{
+  EXPECT_THROW(model_.setStepOver(true, 0.015, {}, {}, {}), std::invalid_argument);
+  EXPECT_THROW(
+    model_.setStepOver(true, 0.015, {0.02, 0.04}, {0.001}, {0.03, 0.23}), std::invalid_argument);
+  EXPECT_THROW(
+    model_.setStepOver(true, 0.015, {0.04, 0.02}, {0.001, 0.002}, {0.03, 0.23}),
+    std::invalid_argument);
+  EXPECT_THROW(
+    model_.setStepOver(true, 0.015, {0.02, 0.04}, {0.001, -0.002}, {0.03, 0.23}),
+    std::invalid_argument);
+  EXPECT_FALSE(model_.stepOverEnabled()) << "실패한 설정은 반영되지 않는다";
+  // 꺼 두면 표를 보지 않는다
+  EXPECT_NO_THROW(model_.setStepOver(false, 0.015, {}, {}, {}));
 }
 
 int main(int argc, char ** argv)

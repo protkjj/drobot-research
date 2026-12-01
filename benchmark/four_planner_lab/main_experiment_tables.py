@@ -73,10 +73,13 @@ def coefficients(name: str, p_ground: float, p_air: float) -> ee.Coefficients:
     """energy_params_estimated_v1.yaml 과 같은 식으로 전력에서 계수를 만든다.
 
     지상 0.3 m/s · 비행 0.5 m/s · 이륙 5 s · 착륙 4 s. 고도 항 0.0354 Wh/m 는 기체 무게에서 나와 전력과 무관하다.
+    낮은 턱의 값(step_over)은 v1 세트의 표에서 '주행 전력 x 추가 시간' 몫만 이 주행 전력으로 바꾼다.
     """
+    step = ee.load_coefficients('estimated_v1').step_over
     return ee.Coefficients(set_name=re.sub(r'\W+', '_', name), ground_wh_per_m=p_ground / 0.3 / 3600.0,
                            air_wh_per_m=p_air / 0.5 / 3600.0, takeoff_wh=p_air * 5.0 / 3600.0,
-                           landing_wh=p_air * 4.0 / 3600.0, wh_per_altitude_m=0.0354)
+                           landing_wh=p_air * 4.0 / 3600.0, wh_per_altitude_m=0.0354,
+                           step_over=None if step is None else step.with_drive_power(P_DRIVE_W, p_ground))
 
 
 def creep_time(odom, goal) -> float:
@@ -191,8 +194,9 @@ def load(batch: Path) -> tuple[list[dict], list[str], list[str]]:
             x['cmd_v'] = st.mean(fwd) if fwd else None
             if d.get('odom') and d.get('goal'):
                 x['creep'] = creep_time(d['odom'], d['goal'])
+            hm = ee.load_heightmap(d.get('world'))                           # 턱 에너지를 매길 높이맵 (없으면 세지 않는다)
             for name, pg, pa in POWER_SETS:
-                x['reprice'][name] = ee.energy(d, coefficients(name, pg, pa)).total_wh
+                x['reprice'][name] = ee.energy(d, coefficients(name, pg, pa), hm).total_wh
             x['wall_min'], x['yaw_dev'] = flight_contact(d)
             ap = d.get('air_power') or []
             if ap:

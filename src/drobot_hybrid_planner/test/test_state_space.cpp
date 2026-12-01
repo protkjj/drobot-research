@@ -959,6 +959,51 @@ TEST_F(LayerHeightTest, LowUndrivableObstacleKeepsClearance)
   EXPECT_TRUE(climb.groundOk(kWallX, kMidY));
 }
 
+TEST_F(LayerHeightTest, StepOverChargesTheRisingEdgeOnce)
+{
+  // 4 cm 문턱 한 줄 (등급은 주행 가능 그대로). 밟고 올라서는 걸음에만 턱 값이 붙는다.
+  const unsigned int sill = kWallX - 4;
+  for (unsigned int my = 0; my < kNy; ++my) {
+    height_->setCost(sill, my, 4);   // 0.04 m
+  }
+  const auto edge = [](const ProblemSpec & spec, unsigned int from, unsigned int to) {
+      std::vector<ProblemSpec::Edge> out;
+      spec.neighbors(State{from, kMidY, GROUND, 0}, out);
+      for (const auto & e : out) {
+        if (e.next.mode == GROUND && e.next.mx == to && e.next.my == kMidY) {return e.acc;}
+      }
+      ADD_FAILURE() << from << " -> " << to << " 지상 전이가 없다";
+      return drobot_hybrid_planner::CostAccumulator{};
+    };
+  const drobot_hybrid_planner::CostAccumulator flat = model_.groundMove(kRes);
+
+  // 꺼져 있으면 (기본) 문턱은 평지와 같다 — 예전 동작
+  {
+    const ProblemSpec spec = makeHeightSpec();
+    ASSERT_NEAR(spec.terrain(sill, kMidY), 0.04, 1e-9);
+    ASSERT_TRUE(spec.groundOk(sill, kMidY));
+    const auto up = edge(spec, sill - 1, sill);
+    EXPECT_EQ(up.n_step, 0);
+    EXPECT_NEAR(up.eTotal(), flat.eTotal(), 1e-12);
+    EXPECT_NEAR(up.time_s, flat.time_s, 1e-12);
+  }
+
+  model_.setStepOver(true, 0.015, {0.02, 0.04, 0.05}, {0.0010, 0.0035, 0.0045}, {0.03, 0.23, 0.30});
+  const ProblemSpec spec = makeHeightSpec();
+  const auto up = edge(spec, sill - 1, sill);        // 올라선다
+  const auto down = edge(spec, sill, sill + 1);      // 내려온다
+  const auto far = edge(spec, sill - 3, sill - 2);   // 평지
+  EXPECT_EQ(up.n_step, 1);
+  EXPECT_NEAR(up.e_step, 0.0035, 1e-12);
+  EXPECT_NEAR(up.e_ground, flat.e_ground, 1e-12) << "거리 에너지는 그대로다";
+  EXPECT_NEAR(up.time_s, flat.time_s + 0.23, 1e-12);
+  EXPECT_EQ(down.n_step, 0);
+  EXPECT_NEAR(down.eTotal(), flat.eTotal(), 1e-12);
+  EXPECT_NEAR(down.time_s, flat.time_s, 1e-12);
+  EXPECT_EQ(far.n_step, 0);
+  EXPECT_NEAR(far.eTotal(), flat.eTotal(), 1e-12);
+}
+
 TEST_F(LayerHeightTest, UnknownHeightFallsBackToGrade)
 {
   // 높이 격자가 붙어 있어도 그 칸 높이를 모르면(255) 등급 대표값으로 읽는다
