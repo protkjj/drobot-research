@@ -14,6 +14,11 @@
        (scn_sill 4 cm · scn_curb 10 cm · scn_detour 0.5 m) x 두 방식(제안 · 최단거리)의 1 회차 궤적.
        scn_detour 는 본실험 배치(MAIN_BATCH)의 기록을 쓴다.
 
+    python3 benchmark/four_planner_lab/plot_scenario_maps.py mixed [섞은 맵 배치 폴더]
+    -> documents/reports/figures/fig_mixed_maps.{png,pdf}        장애물이 섞인 두 맵
+       (scn_mixed_wide · scn_mixed_step) x 두 방식(제안 · 최단거리)의 1 회차 궤적.
+       scn_mixed_wide 는 본실험 배치(MAIN_BATCH)의 기록을 쓴다.
+
 맵     scenario_defs.py 의 정의 그대로 — 둘레 벽, 장애물(회색 농도와 숫자 = 높이), 출발, 목표.
 궤적   benchmark/results/sim_<맵>_estimated_v1.json 의 odom (제안 플래너, 맵마다 1회 실행).
        main 이면 배치 폴더(tools/run_batch.py 의 출력, 기본 MAIN_BATCH)의 제안 방식 1 회차 실행.
@@ -43,7 +48,8 @@ from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.patches import Patch, Rectangle  # noqa: E402
 from matplotlib.ticker import MultipleLocator  # noqa: E402
 
-from scenario_defs import FIRST_SET, MAIN_SET, SCENARIOS, STEP_SET, WALL_H, WALL_T, wall_boxes  # noqa: E402
+from scenario_defs import (FIRST_SET, MAIN_SET, MIXED_STEP_SET, SCENARIOS, STEP_SET, WALL_H, WALL_T,  # noqa: E402
+                           wall_boxes)
 
 SET = 'estimated_v1'
 ORDER = ('scn_open', 'scn_short_detour', 'scn_blocked', 'scn_mixed', 'scn_tall', 'scn_loop')   # 그림에 놓는 순서
@@ -69,6 +75,13 @@ LABEL_INK = dict(zip(HEIGHTS, (INK, 'white', 'white')))     # 채운 색 위에 
 STEP_HEIGHTS = sorted({b[4] for n in STEP_FAMILY for b in SCENARIOS[n]['boxes']} | {WALL_H})
 STEP_HEIGHT_GRAYS = ('#b0b0b0', '#8a8a8a', '#646464', '#3d3d3d')
 assert len(STEP_HEIGHTS) == len(STEP_HEIGHT_GRAYS), f'턱 그림의 높이 등급이 {len(STEP_HEIGHTS)}개다'
+# 섞은 맵 그림: 장애물이 섞인 두 맵 x 두 방식. 높이 등급이 다섯(0.04 · 0.1 · 0.2 · 0.5 · 3 m)이라 같은 밝기 범위를
+# 다섯 단계로 나눴다 (밝기 L* 72 · 61 · 49 · 38 · 26 — 단계 차 11 이상). 이 그림 안에서만 쓴다
+MIXED_BATCH = fc.SIM_RESULTS / 'batch' / 'mixed_step_20261201'
+MIXED_FAMILY = ('scn_mixed_wide',) + MIXED_STEP_SET
+MIXED_HEIGHTS = sorted({b[4] for n in MIXED_FAMILY for b in SCENARIOS[n]['boxes']} | {WALL_H})
+MIXED_HEIGHT_GRAYS = ('#b0b0b0', '#939393', '#757575', '#595959', '#3d3d3d')
+assert len(MIXED_HEIGHTS) == len(MIXED_HEIGHT_GRAYS), f'섞은 맵 그림의 높이 등급이 {len(MIXED_HEIGHTS)}개다'
 
 
 def passage(size, box) -> float:
@@ -104,6 +117,10 @@ def describe(name: str) -> str:
         assert gap[0] > 0
         kind = 'sill' if name == 'scn_sill' else 'curb'
         return f'{b[0][4] * 100:g} cm {kind}, {gap[0]:g} m side passage'
+    if name in MIXED_STEP_SET:                               # 단(통로 있음) · 그 통로의 문턱 · 막힌 바리케이드
+        assert gap[0] > 0 and gap[2] == 0
+        assert b[1][2] == b[0][3] and abs((s['size'][1] - WALL_T) - b[1][3]) < 1e-9, '문턱이 단의 통로를 채워야 한다'
+        return f'{b[0][4] * 100:g} cm curb, {b[1][4] * 100:g} cm sill, {hh[2]} barricade'
     raise KeyError(name)
 
 
@@ -187,10 +204,12 @@ def _clearance_pt(cx, cy, w, h, pts, px, py) -> float:
     return float(np.hypot(dx, dy).min())
 
 
-def label_height(ax, box, others, keepout: np.ndarray, x_room, fs: float) -> None:
+def label_height(ax, box, others, keepout: np.ndarray, x_room, fs: float, y_room=None) -> None:
     """장애물에 높이를 적는다. 안에 들어가면 안에(가로, 안 되면 세로), 안 들어가면 바로 옆에 둔다.
 
     들어갈 수 있는 자리 가운데 keepout 점들에서 충분히 떨어진 곳을 고르고, 그중 장애물 가운데에 가까운 곳을 쓴다.
+    그런 자리가 없고 y_room 을 받았으면 (궤적이 작은 장애물의 양옆을 다 지날 때) 옆으로 더 떨어진 자리에 적고
+    가는 선으로 잇는다.
     """
     x0, x1, y0, y1, hgt = box
     text = f'{hgt:g} m'
@@ -217,8 +236,34 @@ def label_height(ax, box, others, keepout: np.ndarray, x_room, fs: float) -> Non
     scored = [(c, _clearance_pt(c[1], c[2], c[3], c[4], keepout, px, py)) for c in cands]
     mid = ((x0 + x1) / 2, (y0 + y1) / 2)
     ok = [c for c, d in scored if d >= 5.0]
+    far = []
+    if not ok and y_room is not None:                        # 떨어진 자리 (가로 글자) — 방 안, 다른 장애물 밖, 궤적 밖
+        for side in (-1, 1):
+            near = x0 - gap - wd / 2 if side < 0 else x1 + gap + wd / 2
+            for k in range(1, 13):
+                cx = near + side * 0.4 * k
+                for cy in span(max(y0 - 2.0, y_room[0]), min(y1 + 2.0, y_room[1]), hd, 11):
+                    free = (x_room[0] <= cx - wd / 2 and cx + wd / 2 <= x_room[1]
+                            and all(cx + wd / 2 <= o[0] or cx - wd / 2 >= o[1] or cy + hd / 2 <= o[2]
+                                    or cy - hd / 2 >= o[3] for o in others))
+                    if free and _clearance_pt(cx, cy, wd, hd, keepout, px, py) >= 5.0:
+                        far.append((2, cx, cy, wd, hd, 0))
     if ok:
         kind, cx, cy, _, _, rot = min(ok, key=lambda c: (c[0], math.hypot((c[1] - mid[0]) / px, (c[2] - mid[1]) / py)))
+    elif far:
+        kind, cx, cy, _, _, rot = min(far, key=lambda c: math.hypot((c[1] - mid[0]) / px, (c[2] - mid[1]) / py))
+        # 이음선: 글자 상자의 장애물 쪽 변에서 장애물의 가까운 변으로. 장애물 변 위의 닿는 점은 궤적에서 가장 먼 곳
+        lx = cx + wd / 2 - m * px if cx < x0 else cx - wd / 2 + m * px
+        bx = x0 if cx < x0 else x1
+
+        def seg_clear(by, ly):
+            pts = np.column_stack([np.linspace(lx, bx, 12), np.linspace(ly, by, 12)])
+            d = np.hypot((pts[:, None, 0] - keepout[None, :, 0]) / px, (pts[:, None, 1] - keepout[None, :, 1]) / py)
+            return float(d.min())
+        ends = [(by, ly) for by in np.linspace(y0 + 0.05, y1 - 0.05, 7)
+                for ly in np.linspace(cy - hd / 2 + m * py, cy + hd / 2 - m * py, 5)]
+        by, ly = max(ends, key=lambda e: (round(seg_clear(*e), 1), -abs(e[0] - e[1])))
+        ax.plot([lx, bx], [ly, by], color=INK2, lw=0.5, solid_capstyle='butt', zorder=6)
     else:
         kind, cx, cy, _, _, rot = max(scored, key=lambda cd: cd[1])[0]
     ax.text(cx, cy, text, ha='center', va='center', rotation=rot, fontsize=fs,
@@ -328,7 +373,8 @@ def draw_map(ax, run: dict, fs: float = 6.5) -> None:
         keep = np.vstack([keep, rect_points(*zoom), rect_points(*win)])
     for i, b in enumerate(s['boxes']):
         if not in_window(b, win):
-            label_height(ax, b, [o[:4] for k, o in enumerate(s['boxes']) if k != i], keep, (WALL_T, w - WALL_T), fs)
+            label_height(ax, b, [o[:4] for k, o in enumerate(s['boxes']) if k != i], keep, (WALL_T, w - WALL_T), fs,
+                         y_room=(WALL_T, h - WALL_T))
 
 
 def legend_handles(runs: list[dict]) -> tuple[list, list]:
@@ -412,7 +458,7 @@ def draw_single(run: dict):
 
 
 def draw_step(panels: list[dict]):
-    """턱 그림 — 줄마다 맵 하나(장애물 높이), 칸마다 방식 하나. panels: [{run, planner 이름}] 을 줄 순서로."""
+    """턱 그림 · 섞은 맵 그림 — 줄마다 맵 하나, 칸마다 방식 하나. panels: [{run, planner 이름}] 을 줄 순서로."""
     W = fc.COL2
     left, gap_c, right = 0.42, 0.50, 0.10
     cw = (W - left - gap_c - right) / 2
@@ -422,7 +468,8 @@ def draw_step(panels: list[dict]):
     size = SCENARIOS[panels[0]['run']['name']]['size']
     ph = cw * (size[1] + 2 * PAD) / (size[0] + 2 * PAD)       # 세 맵이 같은 방이라 패널 크기가 같다
     runs = [q['run'] for q in panels]
-    n_leg = max(math.ceil(len(legend_handles(runs)[0]) / 2), len(STEP_HEIGHTS) + 1)
+    track, heights = legend_handles(runs)
+    n_leg = max(math.ceil(len(track) / 2), len(heights) + 1)
     foot = 0.40 + 0.142 * n_leg + 0.12
     H = foot + len(rows) * (ph + head) + (len(rows) - 1) * (gap_r + ticks) + col_head + top_pad
     fig = plt.figure(figsize=(W, H))
@@ -483,6 +530,22 @@ def main() -> None:
                 report({name: run})
                 panels.append(dict(run=run, planner=planner))
         fc.save(draw_step(panels), 'fig_step_maps')
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == 'mixed':         # 섞은 맵 그림 — 두 맵 x 두 방식, 각 1 회차
+        batch = Path(sys.argv[2]) if len(sys.argv) > 2 else MIXED_BATCH
+        GRAY.clear()
+        GRAY.update(zip(MIXED_HEIGHTS, MIXED_HEIGHT_GRAYS))
+        LABEL_INK.clear()
+        LABEL_INK.update(zip(MIXED_HEIGHTS, (INK, INK, 'white', 'white', 'white')))
+        panels = []
+        for name in MIXED_FAMILY:
+            src = batch if name in MIXED_STEP_SET else MAIN_BATCH   # scn_mixed_wide 는 본실험 배치의 기록
+            for planner, _ in STEP_PLANNERS:
+                run = load_run(name, first_run(src, name, planner))
+                print(f'[{planner}] ', end='')
+                report({name: run})
+                panels.append(dict(run=run, planner=planner))
+        fc.save(draw_step(panels), 'fig_mixed_maps')
         return
     if len(sys.argv) > 1 and sys.argv[1] == 'main':          # 본실험 맵 — 배치의 제안 방식 1 회차
         batch = Path(sys.argv[2]) if len(sys.argv) > 2 else MAIN_BATCH

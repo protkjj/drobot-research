@@ -8,6 +8,14 @@ shortest_hybrid / proposed 의 에너지와 이동 시간.
     -> documents/reports/figures/fig_step_experiment.{png,pdf}
        같은 방에서 장애물 높이만 다른 세 맵 — scn_sill (4 cm) · scn_curb (10 cm) 은 턱 배치(STEP_BATCH)에서,
        scn_detour (0.5 m) 는 본실험 배치(MAIN_BATCH)에서 읽는다.
+    python3 benchmark/four_planner_lab/plot_main_experiment.py mixed [섞은 맵 배치 폴더]
+    -> documents/reports/figures/fig_mixed_experiment.{png,pdf}
+       장애물이 섞여 네 방식이 모두 갈리는 두 맵 — scn_mixed_wide 는 본실험 배치(MAIN_BATCH)에서,
+       scn_mixed_step 은 섞은 맵 배치(MIXED_BATCH)에서 읽는다.
+    python3 benchmark/four_planner_lab/plot_main_experiment.py all
+    -> documents/reports/figures/fig_all_experiment.{png,pdf}
+       실험 맵 아홉 개를 한 장에 — 본실험 여섯 맵(MAIN_BATCH) · 턱 두 맵(STEP_BATCH) · 턱이 섞인 맵(MIXED_BATCH).
+       세 배치는 돌린 코드가 다르다 (본실험 결과.md 14 · 15 절).
 
 값은 배치 폴더의 runs.csv (tools/run_batch.py 가 남긴다) 에서 읽는다. 기본 폴더는 MAIN_BATCH.
     막대   성공한 실행의 평균
@@ -33,12 +41,15 @@ from matplotlib.ticker import MultipleLocator  # noqa: E402
 from matplotlib.transforms import offset_copy  # noqa: E402
 
 from map_lab import PLANNERS  # noqa: E402  ('rover_only', 'drone_only', 'shortest_hybrid', 'proposed')
-from scenario_defs import MAIN_SET, STEP_SET  # noqa: E402
+from scenario_defs import MAIN_SET, MIXED_STEP_SET, STEP_SET  # noqa: E402
 
 MAIN_BATCH = fc.SIM_RESULTS / 'batch' / 'main_20261130'
 STEP_BATCH = fc.SIM_RESULTS / 'batch' / 'step_20261130'
 # 턱 그림에 놓는 맵 — 같은 방 · 같은 출발과 목표 · 같은 통로, 장애물 높이만 다르다 (낮은 것부터)
 STEP_FAMILY = STEP_SET + ('scn_detour',)
+MIXED_BATCH = fc.SIM_RESULTS / 'batch' / 'mixed_step_20261201'
+# 섞은 맵 그림에 놓는 맵 — 장애물마다 맞는 방법이 달라 네 방식의 결과가 모두 갈린다
+MIXED_FAMILY = ('scn_mixed_wide',) + MIXED_STEP_SET
 LABEL = {'rover_only': 'rover only', 'drone_only': 'drone only', 'shortest_hybrid': 'shortest hybrid',
          'proposed': 'proposed'}
 COLOR = {'rover_only': C_GROUND, 'drone_only': C_AIR, 'shortest_hybrid': C_SHORT, 'proposed': C_PROP}
@@ -47,6 +58,10 @@ NOTE = {'scn_open': 'open floor', 'scn_detour': 'low box, far side passage',
         'scn_loop': 'blocked corridor loop', 'scn_tall': 'tall wall, side passage'}
 NOTE_STEP = {'scn_sill': '4 cm sill, far side passage', 'scn_curb': '10 cm curb, far side passage',
              'scn_detour': '0.5 m box, far side passage'}
+NOTE_MIXED = {'scn_mixed_wide': NOTE['scn_mixed_wide'], 'scn_mixed_step': 'curb + sill + barricade'}
+# 아홉 맵을 한 장에 놓을 때의 순서 — 본실험 여섯, 턱 둘, 턱이 섞인 하나
+ALL_MAPS = MAIN_SET + STEP_SET + MIXED_STEP_SET
+NOTE_ALL = {**NOTE, **NOTE_STEP, **NOTE_MIXED}
 GAP = 1.1                                                   # 맵 묶음 사이 간격 (막대 한 줄 = 1)
 BAR = 0.62                                                  # 막대 두께 (줄 간격 = 1)
 # (runs.csv 열, 축 이름, 숫자 형식, 눈금 간격)
@@ -164,6 +179,18 @@ def main() -> None:
         cells = load(batches, STEP_FAMILY)
         report(cells, ' + '.join(b.name for b in batches), STEP_FAMILY)
         fc.save(draw(cells, STEP_FAMILY, NOTE_STEP), 'fig_step_experiment')
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == 'all':           # 실험 맵 아홉 개
+        batches = [MAIN_BATCH, STEP_BATCH, MIXED_BATCH]
+        cells = load(batches, ALL_MAPS)
+        report(cells, ' + '.join(b.name for b in batches), ALL_MAPS)
+        fc.save(draw(cells, ALL_MAPS, NOTE_ALL), 'fig_all_experiment')
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == 'mixed':         # 장애물이 섞인 두 맵
+        batches = [Path(sys.argv[2]) if len(sys.argv) > 2 else MIXED_BATCH, MAIN_BATCH]
+        cells = load(batches, MIXED_FAMILY)
+        report(cells, ' + '.join(b.name for b in batches), MIXED_FAMILY)
+        fc.save(draw(cells, MIXED_FAMILY, NOTE_MIXED), 'fig_mixed_experiment')
         return
     batch = Path(sys.argv[1]) if len(sys.argv) > 1 else MAIN_BATCH
     stem = sys.argv[2] if len(sys.argv) > 2 else 'fig_main_experiment'
