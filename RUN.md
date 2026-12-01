@@ -459,7 +459,7 @@ grep -E "ElevationHeightLayer|비행 고도|prior_map 적용|레이어가 없다
 **시뮬 모델(URDF)과 footprint 는 두 세트 모두 v0 형상이다** — v1 URDF 는 아직 없다.
 `default`·`derived` 세트의 값은 근거 없는 자리값이다.
 
-상황별 맵은 `scn_*` 열 개다. 정의는 `benchmark/four_planner_lab/scenario_defs.py` 한 곳에 있고, 월드는 거기서 만든다.
+상황별 맵은 `scn_*` 열다섯 개다. 정의는 `benchmark/four_planner_lab/scenario_defs.py` 한 곳에 있고, 월드는 거기서 만든다.
 
 - 본실험 여섯 맵 (`MAIN_SET`): `scn_open` · `scn_detour` · `scn_blocked` · `scn_mixed_wide` · `scn_loop` · `scn_tall`
 - 본실험에서 뺀 두 맵: `scn_short_detour` · `scn_mixed` — 우회가 0.5 m 쯤 길 뿐이라 최단거리 방식의 선택이
@@ -467,6 +467,8 @@ grep -E "ElevationHeightLayer|비행 고도|prior_map 적용|레이어가 없다
 - 턱 두 맵 (`STEP_SET`, 2026-11-30): `scn_sill` (4 cm 문턱 — 밟고 지나간다) · `scn_curb` (10 cm 턱 — 못 넘어 돌아간다).
 - 턱이 섞인 맵 (`MIXED_STEP_SET`, 2026-12-01): `scn_mixed_step` (10 cm 단 · 그 통로의 4 cm 문턱 · 막힌 0.5 m 바리케이드 —
   돌고 · 밟고 · 난다). 3-H.
+- 턱 높이 사다리 (`STEP_HEIGHT_SET`, 2026-12-01): `scn_step_2cm` · `scn_step_3cm` · `scn_step_5cm` · `scn_step_6cm` —
+  턱 두 맵과 같은 자리에서 높이만 다르다. 여섯을 높이 순서로 늘어놓은 것이 `STEP_LADDER` 다. 3-H.
   `scn_detour` 와 같은 방에서 장애물만 바꿨다 (3-H).
 
 ```bash
@@ -820,13 +822,38 @@ WORLDS=scn_mixed_step tools/planner_methods.sh        # 플래너만 (컨테이�
   실험 머신에서). `scn_sill` 의 지상 세 방식과 `scn_mixed_step` 의 제안 방식만 0.0035 Wh 늘었고 (문턱 한 번), 나머지는 그대로다.
   요약 파일과 문서의 표 · 그림이 새 값이다. 위 '확인' 에 적은 32 회의 값은 그때 찍힌 그대로다.
 
+**턱 높이 사다리 — `scn_step_2cm` · `scn_step_3cm` · `scn_step_5cm` · `scn_step_6cm`** (2026-12-01, `scenario_defs.STEP_HEIGHT_SET`)
+
+`scn_sill`(4 cm) · `scn_curb`(10 cm) 와 같은 방 · 같은 자리 · 같은 깊이(0.2 m)에서 턱의 높이만 바꾼 네 맵이다. 여섯 맵을 높이 순서로
+늘어놓으면 (`STEP_LADDER`: 2 · 3 · 4 · 5 · 6 · 10 cm) 밟고 올라서는 값이 높이마다 다르고, 단차 한계(5 cm)를 넘으면 밟지 않는다는
+것이 한 줄로 보인다. 높이별 표(`step_over`)의 추가 시간을 같은 조건에서 재는 데에도 쓴다.
+
+| 맵 | 턱 높이 | 한계(5 cm)와 견주면 | 제안 방식 · 로버 only (플래너만) | 최단거리 하이브리드 (플래너만) |
+|---|---|---|---|---|
+| `scn_step_2cm` | 2 cm | 아래 | 밟고 지나간다 — 18.0 m · 0.551 Wh · 60.0 s (턱 0.0010 Wh) | 같다 |
+| `scn_step_3cm` | 3 cm | 아래 | 밟고 지나간다 — 18.0 m · 0.552 Wh · 60.1 s (턱 0.0022 Wh) | 같다 |
+| `scn_sill` | 4 cm | 아래 | 밟고 지나간다 — 18.0 m · 0.554 Wh · 60.2 s (턱 0.0035 Wh) | 같다 |
+| `scn_step_5cm` | 5 cm | 같다 | 밟고 지나간다 — 18.0 m · 0.555 Wh · 60.3 s (턱 0.0045 Wh) | 같다 |
+| `scn_step_6cm` | 6 cm | 바로 위 | 돌아간다 — 23.3 m · 0.711 Wh · 77.6 s | 날아 넘는다 — 3.79 Wh · 67.5 s |
+| `scn_curb` | 10 cm | 위 | 돌아간다 — 23.3 m · 0.711 Wh · 77.6 s | 날아 넘는다 — 3.79 Wh · 67.5 s |
+
+값은 플래너만 돌린 계획값이다 (세트 `estimated_v1`). 드론 only 는 여섯 맵 모두 같다 (12.87 Wh · 45.0 s).
+
+```bash
+WORLDS="scn_step_2cm scn_step_3cm scn_sill scn_step_5cm scn_step_6cm scn_curb" tools/planner_methods.sh   # 플래너만 (컨테이너 안, 시뮬이 꺼져 있을 때)
+```
+
+- 6 cm 와 10 cm 는 계획이 완전히 같다 — 한계를 넘으면 높이가 얼마든 '못 밟는 턱' 하나로 본다.
+- 시뮬 로봇은 Nav2 없이 곧장 몰면 7 cm 까지 넘는다. 6 cm 를 돌아가는 것은 넘지 못해서가 아니라 한계를 2 cm 낮게 잡았기 때문이다.
+- 5 cm 는 한계와 같아 계획은 밟고 지나가지만, Gazebo 에서는 카메라가 잰 높이가 한계에 걸쳐 턱 앞에서 한 번 설 수 있다 (5 절 표).
+
 **한계**
 
 - 깊이가 축간 거리보다 긴 단(깊이 1 m)은 2 cm 에서는 멈춤 없이 지났고 4 cm 에서는 단 위에서 26 s 섰다 (5 절 표).
 - 기울기를 `/odom` 에서 읽는 것은 시뮬의 `/odom` 이 실제 자세이기 때문이다. 위치 추정이 주어진 조건이라는 전제는 본실험과 같다.
 - 턱을 비스듬히 넘는 경우는 시험하지 않았다. 턱 두 맵은 턱과 직각으로 넘거나 돌아가고, `scn_mixed_step` 은 통로를 돌면서
   직각에서 2~7° 어긋난 방향으로 넘는다.
-- 오프라인 Python 모델(`scenarios.py`)에는 단차 규칙이 없어 턱이 든 세 맵(`STEP_SET` · `MIXED_STEP_SET`)을 계산하지 않는다.
+- 오프라인 Python 모델(`scenarios.py`)에는 단차 규칙이 없어 턱이 든 맵(`STEP_SET` · `MIXED_STEP_SET` · `STEP_HEIGHT_SET`)을 계산하지 않는다.
 
 ---
 
