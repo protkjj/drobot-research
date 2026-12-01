@@ -9,6 +9,11 @@
     -> documents/reports/figures/fig_main_maps.{png,pdf}         본실험 여섯 맵(MAIN_SET)을 한 장에
        documents/reports/figures/fig_map_<맵>.{png,pdf}          처음 여섯 맵에 없던 맵만 한 장씩
 
+    python3 benchmark/four_planner_lab/plot_scenario_maps.py step [턱 배치 폴더]
+    -> documents/reports/figures/fig_step_maps.{png,pdf}         같은 방에서 장애물 높이만 다른 세 맵
+       (scn_sill 4 cm · scn_curb 10 cm · scn_detour 0.5 m) x 두 방식(제안 · 최단거리)의 1 회차 궤적.
+       scn_detour 는 본실험 배치(MAIN_BATCH)의 기록을 쓴다.
+
 맵     scenario_defs.py 의 정의 그대로 — 둘레 벽, 장애물(회색 농도와 숫자 = 높이), 출발, 목표.
 궤적   benchmark/results/sim_<맵>_estimated_v1.json 의 odom (제안 플래너, 맵마다 1회 실행).
        main 이면 배치 폴더(tools/run_batch.py 의 출력, 기본 MAIN_BATCH)의 제안 방식 1 회차 실행.
@@ -22,6 +27,7 @@
 """
 from __future__ import annotations
 
+import csv
 import json
 import math
 import sys
@@ -37,12 +43,16 @@ from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.patches import Patch, Rectangle  # noqa: E402
 from matplotlib.ticker import MultipleLocator  # noqa: E402
 
-from scenario_defs import FIRST_SET, MAIN_SET, SCENARIOS, WALL_H, WALL_T, wall_boxes  # noqa: E402
+from scenario_defs import FIRST_SET, MAIN_SET, SCENARIOS, STEP_SET, WALL_H, WALL_T, wall_boxes  # noqa: E402
 
 SET = 'estimated_v1'
 ORDER = ('scn_open', 'scn_short_detour', 'scn_blocked', 'scn_mixed', 'scn_tall', 'scn_loop')   # 그림에 놓는 순서
 ORDER_MAIN = ('scn_open', 'scn_detour', 'scn_blocked', 'scn_mixed_wide', 'scn_tall', 'scn_loop')   # 본실험 맵
 MAIN_BATCH = fc.SIM_RESULTS / 'batch' / 'main_20261130'
+STEP_BATCH = fc.SIM_RESULTS / 'batch' / 'step_20261130'
+# 턱 그림: 같은 방에서 장애물 높이만 다른 세 맵 (낮은 것부터) x 두 방식
+STEP_FAMILY = STEP_SET + ('scn_detour',)
+STEP_PLANNERS = (('proposed', 'proposed'), ('shortest_hybrid', 'shortest hybrid'))
 PAD = 0.45                # 방 둘레에 두는 여백 (m)
 JUMP_MIN = 0.5            # 이보다 크게 한 번에 뛰면 비행 (주행 표본 간격은 1 cm 안쪽)
 AIRBORNE_Z = 0.05         # 물리 비행 기록에서 높이가 이보다 크면 떠 있는 것 (executed_energy.AIRBORNE_Z_M 과 같다)
@@ -55,6 +65,10 @@ HEIGHTS = sorted({b[4] for n in FIRST_SET + MAIN_SET for b in SCENARIOS[n]['boxe
 assert len(HEIGHTS) == len(HEIGHT_GRAYS), f'높이 등급이 {len(HEIGHTS)}개다 — HEIGHT_GRAYS 를 맞출 것'
 GRAY = dict(zip(HEIGHTS, HEIGHT_GRAYS))
 LABEL_INK = dict(zip(HEIGHTS, (INK, 'white', 'white')))     # 채운 색 위에 놓는 글자 색
+# 턱 그림의 높이 등급 (0.04 · 0.1 · 0.5 · 3 m) — 같은 밝기 범위를 네 단계로 나눴다. 이 그림 안에서만 쓴다
+STEP_HEIGHTS = sorted({b[4] for n in STEP_FAMILY for b in SCENARIOS[n]['boxes']} | {WALL_H})
+STEP_HEIGHT_GRAYS = ('#b0b0b0', '#8a8a8a', '#646464', '#3d3d3d')
+assert len(STEP_HEIGHTS) == len(STEP_HEIGHT_GRAYS), f'턱 그림의 높이 등급이 {len(STEP_HEIGHTS)}개다'
 
 
 def passage(size, box) -> float:
@@ -86,6 +100,10 @@ def describe(name: str) -> str:
         return f'{hh[0]} wall, {gap[0]:g} m side passage'
     if name == 'scn_loop':
         return f'corridor loop blocked by a {hh[1]} barricade'
+    if name in STEP_SET:
+        assert gap[0] > 0
+        kind = 'sill' if name == 'scn_sill' else 'curb'
+        return f'{b[0][4] * 100:g} cm {kind}, {gap[0]:g} m side passage'
     raise KeyError(name)
 
 
@@ -135,6 +153,15 @@ def load_run(name: str, path=None) -> dict:
     hops = [path_length(od[a:b + 1, 1:3]) for a, b in flights]
     return dict(name=name, odom=od, flights=flights, hops=hops, result=d['result'], duration=d['duration_s'],
                 goal=tuple(d['goal']))
+
+
+def first_run(batch: Path, name: str, planner: str) -> Path:
+    """배치에서 그 맵 · 방식의 1 회차 기록 파일. 기동 실패로 다시 돌린 실행은 파일 이름 끝이 _a2 · _a3 이라 runs.csv 에서 찾는다."""
+    with open(batch / 'runs.csv', newline='') as f:
+        rows = [r for r in csv.DictReader(f)
+                if r['world'] == name and r['planner'] == planner and r['energy'] == SET and int(r['repeat']) == 1]
+    assert len(rows) == 1, f'{batch} 에 {name} · {planner} 1 회차가 {len(rows)} 건이다'
+    return batch / 'runs' / rows[0]['json'].strip()
 
 
 def keepout_points(run: dict) -> np.ndarray:
@@ -384,6 +411,45 @@ def draw_single(run: dict):
     return fig
 
 
+def draw_step(panels: list[dict]):
+    """턱 그림 — 줄마다 맵 하나(장애물 높이), 칸마다 방식 하나. panels: [{run, planner 이름}] 을 줄 순서로."""
+    W = fc.COL2
+    left, gap_c, right = 0.42, 0.50, 0.10
+    cw = (W - left - gap_c - right) / 2
+    head, ticks, gap_r, top_pad, col_head = 0.21, 0.18, 0.09, 0.07, 0.20
+    n_cols = len(STEP_PLANNERS)
+    rows = [panels[k:k + n_cols] for k in range(0, len(panels), n_cols)]
+    size = SCENARIOS[panels[0]['run']['name']]['size']
+    ph = cw * (size[1] + 2 * PAD) / (size[0] + 2 * PAD)       # 세 맵이 같은 방이라 패널 크기가 같다
+    runs = [q['run'] for q in panels]
+    n_leg = max(math.ceil(len(legend_handles(runs)[0]) / 2), len(STEP_HEIGHTS) + 1)
+    foot = 0.40 + 0.142 * n_leg + 0.12
+    H = foot + len(rows) * (ph + head) + (len(rows) - 1) * (gap_r + ticks) + col_head + top_pad
+    fig = plt.figure(figsize=(W, H))
+    top = H - top_pad
+    for c, (_, label) in enumerate(STEP_PLANNERS):            # 칸 머리: 방식
+        fig.text((left + c * (cw + gap_c)) / W, (top - 0.02) / H, f"({'ab'[c]}) {label}", fontsize=7.8,
+                 fontweight='bold', va='top')
+    top -= col_head
+    for k, row in enumerate(rows):
+        y_top = top - head
+        for c, q in enumerate(row):
+            name = q['run']['name']
+            x0 = left + c * (cw + gap_c)
+            ax = fc.axes_in(fig, x0, y_top - ph, cw, ph)
+            draw_map(ax, q['run'])
+            fig.text(x0 / W, (y_top + 0.045) / H, name, fontsize=7.6, fontweight='bold', va='bottom')
+            fig.text((x0 + cw) / W, (y_top + 0.045) / H, describe(name), fontsize=6.6, color=INK2, va='bottom',
+                     ha='right')
+            if c == 0:
+                ax.set_ylabel('y (m)', labelpad=2)
+            if k == len(rows) - 1:
+                ax.set_xlabel('x (m)', labelpad=2)
+        top = y_top - ph - ticks - gap_r
+    add_legends(fig, runs, left, foot - 0.40 - 0.12, left + cw + gap_c)
+    return fig
+
+
 def report(runs: dict) -> None:
     """그린 값을 글로 찍는다 (그림의 표 판)."""
     for name in runs:
@@ -402,10 +468,25 @@ def report(runs: dict) -> None:
 def main() -> None:
     assert set(ORDER) == set(FIRST_SET), sorted(FIRST_SET)   # 11-29 Gazebo 기록이 있는 맵
     assert set(ORDER_MAIN) == set(MAIN_SET), sorted(MAIN_SET)
+    if len(sys.argv) > 1 and sys.argv[1] == 'step':          # 턱 그림 — 세 높이 x 두 방식, 각 1 회차
+        batch = Path(sys.argv[2]) if len(sys.argv) > 2 else STEP_BATCH
+        GRAY.clear()
+        GRAY.update(zip(STEP_HEIGHTS, STEP_HEIGHT_GRAYS))
+        LABEL_INK.clear()
+        LABEL_INK.update(zip(STEP_HEIGHTS, (INK, INK, 'white', 'white')))
+        panels = []
+        for name in STEP_FAMILY:
+            src = batch if name in STEP_SET else MAIN_BATCH   # scn_detour 는 본실험 배치의 기록
+            for planner, _ in STEP_PLANNERS:
+                run = load_run(name, first_run(src, name, planner))
+                print(f'[{planner}] ', end='')
+                report({name: run})
+                panels.append(dict(run=run, planner=planner))
+        fc.save(draw_step(panels), 'fig_step_maps')
+        return
     if len(sys.argv) > 1 and sys.argv[1] == 'main':          # 본실험 맵 — 배치의 제안 방식 1 회차
         batch = Path(sys.argv[2]) if len(sys.argv) > 2 else MAIN_BATCH
-        runs = {name: load_run(name, batch / 'runs' / f'{name}__proposed__{SET}__r01_a1.json')
-                for name in ORDER_MAIN}
+        runs = {name: load_run(name, first_run(batch, name, 'proposed')) for name in ORDER_MAIN}
         report(runs)
         fc.save(draw_all(runs), 'fig_main_maps')
         for name in ORDER_MAIN:

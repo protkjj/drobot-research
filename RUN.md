@@ -675,9 +675,11 @@ DROBOT_ENERGY=estimated_v1 DROBOT_FLIGHT_BACKEND=gz_multicopter \
 
 | 맵 | 장애물 | 제안 방식 · 로버 only | 최단거리 하이브리드 | 드론 only |
 |---|---|---|---|---|
-| `scn_sill` | 4 cm 문턱 | 밟고 지나간다 (17.7 m, 0.54 Wh) | 밟고 지나간다 | 난다 (12.98 Wh) |
+| `scn_sill` | 4 cm 문턱 | 밟고 지나간다 (17.7 m, 0.54 Wh) | 밟고 지나간다 | 난다 (12.96 Wh) |
 | `scn_curb` | 10 cm 턱 | 돌아간다 (22.9 m, 0.70 Wh) | 날아 넘는다 (3.88 Wh) | 난다 (12.97 Wh) |
-| `scn_detour` (본실험) | 0.5 m 상자 | 돌아간다 (23.2 m, 0.71 Wh) | 날아 넘는다 (4.27 Wh) | 난다 |
+| `scn_detour` (본실험) | 0.5 m 상자 | 돌아간다 (23.2 m, 0.71 Wh) | 날아 넘는다 (4.28 Wh) | 난다 (12.97 Wh) |
+
+값은 조건마다 10 회의 평균이다 (아래 '배치 80 회', `scn_detour` 는 본실험).
 
 ```bash
 DROBOT_ENERGY=estimated_v1 DROBOT_FLIGHT_BACKEND=gz_multicopter \
@@ -716,6 +718,28 @@ DROBOT_ENERGY=estimated_v1 DROBOT_FLIGHT_BACKEND=gz_multicopter \
 - 고치기 전: 2 cm 문턱에서 123.5 · 128.4 s (30 s 정지 두 번). 경로 여유를 고치기 전에는 10 cm 턱을 돌아가다 턱 끝에 끼어
   185 s 시간 초과였다.
 - 기록: `benchmark/results/batch/sill_check_20261130/all32` (실험 머신). 커밋 전의 코드로 돌린 확인 실행이다.
+
+**배치 80 회** (2026-11-30 23:49 ~ 12-01 01:53, 코드 `caa919c`, 두 맵 × 네 방식 × 10 회, 3-G 의 설정)
+
+```bash
+nohup python3 tools/run_batch.py \
+    --worlds scn_sill scn_curb \
+    --planners proposed rover_only drone_only shortest_hybrid \
+    --energy estimated_v1 --repeats 10 --run-timeout 330 \
+    --flight-backend gz_multicopter \
+    --launch-args "use_prior_map:=true slam:=false global_sensors:=false" \
+    --out benchmark/results/batch/step_20261130 > benchmark/results/batch/step_20261130.log 2>&1 &
+```
+
+- 80 회 모두 목표에 닿았고 같은 조건의 10 회는 비행 횟수가 같다. 기동 실패 1 건은 두 번째 시도에 됐다.
+- `scn_sill`: 제안 55.2 s · 로버 only 53.7 s · 최단거리 54.5 s (17.74 m, 0.542 Wh, 비행 0 회). 30 회 모두 멈춤 · 복구 동작 없이 넘었다.
+  문턱을 낀 2.5 m 구간이 6.63~6.65 s 로 평지(`scn_open` 6.40~6.41 s)보다 0.23 s 길다. 드론 only 61.1 s, 12.96 Wh.
+- `scn_curb`: 제안 67.5 s · 로버 only 66.1 s (22.95 m 우회, 0.701 Wh, 멈춤 없음). 최단거리 74.6 s (비행 1 회, 3.884 Wh) —
+  제안 방식이 82 % 덜 쓴다. 드론 only 61.0 s, 12.97 Wh.
+- 기울기 차단은 문턱을 넘을 때마다 한 번, 1.71~1.80 s 다. 평지에서도 5 회(80 회 중) 걸렸다 — 목표 0.5 m 앞에서 속도를 바꾸는
+  순간 0.13~0.33 s. 결과에는 영향이 없다.
+- 표와 그림, 읽는 법은 `documents/reports/본실험 결과.md` 14 절. 그림은 `plot_main_experiment.py step` (`fig_step_experiment`) 과
+  `plot_scenario_maps.py step` (`fig_step_maps`) 이 그린다.
 
 **한계**
 

@@ -4,6 +4,10 @@ shortest_hybrid / proposed 의 에너지와 이동 시간.
 
     python3 benchmark/four_planner_lab/plot_main_experiment.py [배치 폴더] [그림 이름]
     -> documents/reports/figures/<그림 이름>.{png,pdf}        (기본 fig_main_experiment)
+    python3 benchmark/four_planner_lab/plot_main_experiment.py step [턱 배치 폴더]
+    -> documents/reports/figures/fig_step_experiment.{png,pdf}
+       같은 방에서 장애물 높이만 다른 세 맵 — scn_sill (4 cm) · scn_curb (10 cm) 은 턱 배치(STEP_BATCH)에서,
+       scn_detour (0.5 m) 는 본실험 배치(MAIN_BATCH)에서 읽는다.
 
 값은 배치 폴더의 runs.csv (tools/run_batch.py 가 남긴다) 에서 읽는다. 기본 폴더는 MAIN_BATCH.
     막대   성공한 실행의 평균
@@ -29,29 +33,40 @@ from matplotlib.ticker import MultipleLocator  # noqa: E402
 from matplotlib.transforms import offset_copy  # noqa: E402
 
 from map_lab import PLANNERS  # noqa: E402  ('rover_only', 'drone_only', 'shortest_hybrid', 'proposed')
-from scenario_defs import MAIN_SET  # noqa: E402
+from scenario_defs import MAIN_SET, STEP_SET  # noqa: E402
 
 MAIN_BATCH = fc.SIM_RESULTS / 'batch' / 'main_20261130'
+STEP_BATCH = fc.SIM_RESULTS / 'batch' / 'step_20261130'
+# 턱 그림에 놓는 맵 — 같은 방 · 같은 출발과 목표 · 같은 통로, 장애물 높이만 다르다 (낮은 것부터)
+STEP_FAMILY = STEP_SET + ('scn_detour',)
 LABEL = {'rover_only': 'rover only', 'drone_only': 'drone only', 'shortest_hybrid': 'shortest hybrid',
          'proposed': 'proposed'}
 COLOR = {'rover_only': C_GROUND, 'drone_only': C_AIR, 'shortest_hybrid': C_SHORT, 'proposed': C_PROP}
 NOTE = {'scn_open': 'open floor', 'scn_detour': 'low box, far side passage',
         'scn_blocked': 'low barricade, no passage', 'scn_mixed_wide': 'hurdle + barricade + box',
         'scn_loop': 'blocked corridor loop', 'scn_tall': 'tall wall, side passage'}
+NOTE_STEP = {'scn_sill': '4 cm sill, far side passage', 'scn_curb': '10 cm curb, far side passage',
+             'scn_detour': '0.5 m box, far side passage'}
 GAP = 1.1                                                   # 맵 묶음 사이 간격 (막대 한 줄 = 1)
 BAR = 0.62                                                  # 막대 두께 (줄 간격 = 1)
 # (runs.csv 열, 축 이름, 숫자 형식, 눈금 간격)
 MEASURES = (('total_energy_wh', 'Energy (Wh)', '{:.2f}', 4), ('duration_s', 'Travel time (s)', '{:.0f}', 50))
 
 
-def load(batch: Path) -> dict:
-    """(맵, 방식) -> {'n': 실행 수, 'ok': 성공 수, 열 이름: [성공한 실행의 값들]}."""
-    rows = list(csv.DictReader(open(batch / 'runs.csv', newline='')))
+def load(batches, names=MAIN_SET) -> dict:
+    """(맵, 방식) -> {'n': 실행 수, 'ok': 성공 수, 열 이름: [성공한 실행의 값들]}.
+
+    batches 는 배치 폴더 하나 또는 여럿 — 맵마다 그 맵이 처음 나오는 배치에서 읽는다.
+    """
+    batches = [batches] if isinstance(batches, Path) else list(batches)
+    tables = [list(csv.DictReader(open(b / 'runs.csv', newline=''))) for b in batches]
     cells = {}
-    for name in MAIN_SET:
+    for name in names:
+        rows = next((t for t in tables if any(r['world'] == name for r in t)), None)
+        assert rows is not None, f'{[str(b) for b in batches]} 어디에도 {name} 실행이 없다'
         for p in PLANNERS:
             rs = [r for r in rows if r['world'] == name and r['planner'] == p]
-            assert rs, f'{batch} 에 {name} · {p} 실행이 없다'
+            assert rs, f'{name} · {p} 실행이 없다'
             ok = [r for r in rs if r['result'] == 'succeeded']
             cell = {'n': len(rs), 'ok': len(ok)}
             for key, *_ in MEASURES:
@@ -64,10 +79,10 @@ def row_y(g: int, i: int) -> float:
     return g * (len(PLANNERS) + GAP) + i
 
 
-def report(cells: dict, batch: Path) -> None:
+def report(cells: dict, batch, names=MAIN_SET) -> None:
     """그린 값을 글로 찍는다 (그림의 표 판)."""
     print(f'{batch} — 에너지 Wh / 시간 s, 성공한 실행의 평균 ± 표준편차 (성공/전체)')
-    for name in MAIN_SET:
+    for name in names:
         for p in PLANNERS:
             c = cells[(name, p)]
             if not c['ok']:
@@ -81,8 +96,8 @@ def report(cells: dict, batch: Path) -> None:
             print(f"  {name:<15} {LABEL[p]:<16} {' / '.join(parts)}  ({c['ok']}/{c['n']})")
 
 
-def draw(cells: dict):
-    names = list(MAIN_SET)
+def draw(cells: dict, names=MAIN_SET, note=NOTE):
+    names = list(names)
     n_rows = row_y(len(names) - 1, len(PLANNERS) - 1) + 1
     pitch = 8.5 / 72.0                                       # 막대 한 줄의 높이 (인치)
     W = fc.COL2
@@ -133,7 +148,7 @@ def draw(cells: dict):
                 dx = -(left - 0.10) * 72.0
                 ax.annotate(name, (0, mid - 0.55), xycoords=('axes fraction', 'data'), xytext=(dx, 0),
                             textcoords='offset points', ha='left', va='center', fontsize=7.4, fontweight='bold')
-                ax.annotate(NOTE[name], (0, mid + 0.55), xycoords=('axes fraction', 'data'), xytext=(dx, 0),
+                ax.annotate(note[name], (0, mid + 0.55), xycoords=('axes fraction', 'data'), xytext=(dx, 0),
                             textcoords='offset points', ha='left', va='center', fontsize=6.5, color=INK2)
         fig.text((left + col * (pw + gap)) / W, (bottom + ph + 0.09) / H, f"({'ab'[col]}) {axis_name}",
                  fontsize=7.8, fontweight='bold', va='bottom')
@@ -144,6 +159,12 @@ def draw(cells: dict):
 
 
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == 'step':          # 장애물 높이만 다른 세 맵
+        batches = [Path(sys.argv[2]) if len(sys.argv) > 2 else STEP_BATCH, MAIN_BATCH]
+        cells = load(batches, STEP_FAMILY)
+        report(cells, ' + '.join(b.name for b in batches), STEP_FAMILY)
+        fc.save(draw(cells, STEP_FAMILY, NOTE_STEP), 'fig_step_experiment')
+        return
     batch = Path(sys.argv[1]) if len(sys.argv) > 1 else MAIN_BATCH
     stem = sys.argv[2] if len(sys.argv) > 2 else 'fig_main_experiment'
     cells = load(batch)
