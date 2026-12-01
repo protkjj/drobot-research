@@ -53,6 +53,8 @@ worlds:
   scn_sill:           {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
   # 같은 자리의 10 cm 턱 — 못 넘어 돌아간다
   scn_curb:           {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
+  # 10 cm 단(통로에 4 cm 문턱) + 막힌 바리케이드 — 밟고 지나가기 · 우회 · 비행이 한 경로에 (2026-12-01)
+  scn_mixed_step:     {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
 
 # world 목록에 없는 맵은 이 좌표 사용
 default: {x: 0.0, y: 1.5}

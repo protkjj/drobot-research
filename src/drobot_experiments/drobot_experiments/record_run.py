@@ -98,6 +98,7 @@ GOALS = {
     "scn_mixed_wide":   (19.0, 5.0),
     "scn_sill":         (19.0, 2.0),
     "scn_curb":         (19.0, 2.0),
+    "scn_mixed_step":   (19.0, 2.0),
 }
 
 # Nav2 가 성공을 낸 뒤 로봇이 지상 모드로 돌아오기를 기다리는 상한 (s) — wait_until_grounded.
