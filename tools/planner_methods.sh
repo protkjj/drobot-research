@@ -31,8 +31,12 @@
 #     SET_PARAMS="ceiling_height=3.5" ... tools/planner_methods.sh   # GridBased 의 값을 더 덮어쓴다 (키=값, 공백으로 구분)
 #     SET_GLOBAL="fly_over_max=2.55 ceiling_height=3.5" ...        # 전역 지도(global_costmap) 블록의 값을 덮어쓴다 (시험용).
 #                                                                  천장을 바꿀 때는 SET_PARAMS 의 ceiling_height 와 같이 준다
-#     GLOBAL_SIZE="35 35" ... tools/planner_methods.sh           # 전역 지도를 키운다 (m, 가로 세로). 원점은 그대로
-#                                                                  (-2, -2) 라 맵은 x 0 ~ 가로-4, y 0 ~ 세로-4 안에 있어야 한다
+#     GLOBAL_SIZE="35 35" ... tools/planner_methods.sh           # 전역 지도 크기를 직접 준다 (m, 가로 세로). 원점은 그대로
+#                                                                  (-2, -2) 라 맵은 x 0 ~ 가로-4, y 0 ~ 세로-4 안에 있어야 한다.
+#                                                                  안 주면 launch 와 같은 규칙: prior map 이 nav2 파일의 크기(30 x 20)를
+#                                                                  넘으면 그것을 1 m 여유로 덮게 키운다 (넘지 않으면 그대로)
+#     DOMAIN=91 TAG=w1 ... tools/planner_methods.sh              # 여러 개를 한꺼번에 돌릴 때 — ROS 도메인과 출력 이름을 서로 다르게.
+#                                                                  같이 돌리면 계획 시간(계획_s)은 흔들린다
 #
 # 출력: 표준출력(표) + dumps/methods_<시각>.tsv · .json
 set -u
@@ -52,7 +56,8 @@ if { [ -n "$START" ] && [ -z "$GOAL" ]; } || { [ -z "$START" ] && [ -n "$GOAL" ]
   echo "START 와 GOAL 은 같이 줘야 한다" >&2; exit 1
 fi
 WORK=$(mktemp -d)
-STAMP=$(date +%Y%m%d_%H%M%S)
+TAG=${TAG:-}             # 출력 파일 이름에 붙이는 꼬리 — 같은 초에 시작한 실행끼리 이름이 겹치지 않게
+STAMP=$(date +%Y%m%d_%H%M%S)${TAG:+_$TAG}
 OUT=$REPO/dumps/methods_$STAMP.tsv
 mkdir -p "$REPO/dumps"
 
@@ -75,7 +80,9 @@ export ROS_DOMAIN_ID=$DOMAIN
 MAPS=${MAPS_DIR:-$(ros2 pkg prefix drobot_description)/share/drobot_description/maps}
 case "$MAPS" in /*) ;; *) MAPS=$REPO/$MAPS ;; esac
 
-if pgrep -f "gz sim" > /dev/null; then
+# 명령줄에 'gz sim' 이 든 프로세스를 찾되 pgrep 자신들은 뺀다 — 여러 개를 같이 돌리면 (DOMAIN · TAG) 다른 실행의
+# 'pgrep -f "gz sim"' 이 걸려 시뮬이 떠 있는 것으로 잘못 본다 (2026-12-01, 네 개를 같이 시작하자 35 개 중 17 개가 그렇게 멈췄다).
+if pgrep -af "gz sim" | grep -v pgrep | grep -q .; then
   echo "시뮬이 떠 있다 — 끄고 돌릴 것 (./sync.sh stop). 같이 돌리면 계획 시간이 흔들린다." >&2
   exit 1
 fi
@@ -124,6 +131,17 @@ if gsize:
     # 전역 지도 크기 — global_costmap 블록 안의 width · height 줄 (정수 m)
     gw, gh = (int(v) for v in gsize.split())
     gset += [('width', gw), ('height', gh)]
+else:
+    # launch(navigation.launch.py 의 _global_size_for)와 같은 규칙: prior map 을 1 m 여유로 덮지 못하면 키운다
+    g = yaml.safe_load(txt)['global_costmap']['global_costmap']['ros__parameters']
+    with open(prior) as f:
+        head = next(ln for ln in f if ln.strip() and not ln.startswith('#')).split()
+    nx, ny, res, ox, oy = int(head[0]), int(head[1]), float(head[2]), float(head[3]), float(head[4])
+    gw = max(int(g['width']), math.ceil(ox + nx * res - float(g['origin_x']) + 1.0 - 1e-9))
+    gh = max(int(g['height']), math.ceil(oy + ny * res - float(g['origin_y']) + 1.0 - 1e-9))
+    if (gw, gh) != (int(g['width']), int(g['height'])):
+        print(f"  전역 지도 {g['width']} x {g['height']} -> {gw} x {gh} m ({world} 의 prior map 을 덮게)", file=sys.stderr)
+        gset += [('width', gw), ('height', gh)]
 if gset:
     blk = re.search(r'^global_costmap:\n(?:(?:[ \t]+.*|[ \t]*)\n)+', txt, re.M)
     if not blk:

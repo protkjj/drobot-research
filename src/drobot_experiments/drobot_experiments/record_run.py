@@ -99,6 +99,21 @@ GOALS = {
     "scn_sill":         (19.0, 2.0),
     "scn_curb":         (19.0, 2.0),
     "scn_mixed_step":   (19.0, 2.0),
+    "scn_step_2cm":     (19.0, 2.0),
+    "scn_step_3cm":     (19.0, 2.0),
+    "scn_step_5cm":     (19.0, 2.0),
+    "scn_step_6cm":     (19.0, 2.0),
+    # 공개 맵 (benchmark/world_collection/worlds.json 과 같은 값)
+    "scn_wc_sc4":             (18.3, 11.1),
+    "scn_wc_sc8":             (28.7, 19.0),
+    "scn_wc_sc2a":            (29.6, 12.1),
+    "scn_wc_sc3":             (23.7, 10.2),
+    "scn_wc_maze_perfect":    (18.85, 18.85),
+    "scn_wc_maze_braid50":    (18.85, 18.85),
+    "scn_wc_sc7a":            (28.2, 21.2),
+    "scn_wc_sc7b":            (28.2, 21.2),
+    "scn_wc_rp2":             (53.8, 7.9),
+    "scn_wc_sc4_blocked":     (18.3, 11.1),
 }
 
 # Nav2 가 성공을 낸 뒤 로봇이 지상 모드로 돌아오기를 기다리는 상한 (s) — wait_until_grounded.

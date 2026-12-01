@@ -41,7 +41,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'src/drobot_experiments/drobot_experiments'))
 import executed_energy as ee  # noqa: E402
 
-from scenario_defs import SCENARIOS, wall_boxes  # noqa: E402
+from scenario_defs import SCENARIOS, walls_of  # noqa: E402
 
 MAIN_BATCH = REPO / 'benchmark/results/batch/main_20261130'
 PLAN = re.compile(
@@ -114,7 +114,7 @@ def flight_contact(run: dict) -> tuple[float | None, float | None]:
         return None, None
     s = SCENARIOS[run['world']]
     top = max(od[k][4] for k in air)
-    tall = [b for b in wall_boxes(s['size']) + list(s['boxes']) if b[4] > top - 0.2]
+    tall = [b for b in walls_of(s) + list(s['boxes']) if b[4] > top - 0.2]
     dmin = min((math.hypot(max(b[0] - od[k][1], 0.0, od[k][1] - b[1]), max(b[2] - od[k][2], 0.0, od[k][2] - b[3]))
                 for k in air for b in tall), default=None)
     yaw_dev, yaw0, k_prev = 0.0, None, None

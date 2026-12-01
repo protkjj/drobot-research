@@ -12,6 +12,13 @@ shortest_hybrid / proposed 의 에너지와 이동 시간.
     -> documents/reports/figures/fig_mixed_experiment.{png,pdf}
        장애물이 섞여 네 방식이 모두 갈리는 두 맵 — scn_mixed_wide 는 본실험 배치(MAIN_BATCH)에서,
        scn_mixed_step 은 섞은 맵 배치(MIXED_BATCH)에서 읽는다.
+    python3 benchmark/four_planner_lab/plot_main_experiment.py ladder [사다리 배치 폴더]
+    -> documents/reports/figures/fig_ladder_experiment.{png,pdf}
+       같은 자리에서 턱 높이만 다른 여섯 맵 (2 · 3 · 4 · 5 · 6 · 10 cm) — scn_sill · scn_curb 는 턱 배치(STEP_BATCH)에서,
+       나머지 넷은 사다리 배치(LADDER_BATCH)에서 읽는다.
+    python3 benchmark/four_planner_lab/plot_main_experiment.py public [공개 맵 배치 폴더]
+    -> documents/reports/figures/fig_public_experiment.{png,pdf}
+       공개 맵(World Collection) — 그 배치에 있는 맵만: 원본 그대로인 아홉 맵과, SC4 에 문턱 · 바리케이드를 더한 변형.
     python3 benchmark/four_planner_lab/plot_main_experiment.py all
     -> documents/reports/figures/fig_all_experiment.{png,pdf}
        실험 맵 아홉 개를 한 장에 — 본실험 여섯 맵(MAIN_BATCH) · 턱 두 맵(STEP_BATCH) · 턱이 섞인 맵(MIXED_BATCH).
@@ -41,7 +48,7 @@ from matplotlib.ticker import MultipleLocator  # noqa: E402
 from matplotlib.transforms import offset_copy  # noqa: E402
 
 from map_lab import PLANNERS  # noqa: E402  ('rover_only', 'drone_only', 'shortest_hybrid', 'proposed')
-from scenario_defs import MAIN_SET, MIXED_STEP_SET, STEP_SET  # noqa: E402
+from scenario_defs import MAIN_SET, MIXED_STEP_SET, PUBLIC_SET, PUBLIC_VARIANT_SET, STEP_LADDER, STEP_SET  # noqa: E402
 
 MAIN_BATCH = fc.SIM_RESULTS / 'batch' / 'main_20261130'
 STEP_BATCH = fc.SIM_RESULTS / 'batch' / 'step_20261130'
@@ -59,6 +66,19 @@ NOTE = {'scn_open': 'open floor', 'scn_detour': 'low box, far side passage',
 NOTE_STEP = {'scn_sill': '4 cm sill, far side passage', 'scn_curb': '10 cm curb, far side passage',
              'scn_detour': '0.5 m box, far side passage'}
 NOTE_MIXED = {'scn_mixed_wide': NOTE['scn_mixed_wide'], 'scn_mixed_step': 'curb + sill + barricade'}
+# 턱 높이 사다리 — 같은 자리 · 같은 깊이(0.2 m)에서 높이만 다르다. 단차 한계는 5 cm
+LADDER_BATCH = fc.SIM_RESULTS / 'batch' / 'step_ladder_20261201'
+NOTE_LADDER = {'scn_step_2cm': '2 cm sill', 'scn_step_3cm': '3 cm sill', 'scn_sill': '4 cm sill',
+               'scn_step_5cm': '5 cm sill (the step limit)', 'scn_step_6cm': '6 cm curb (above the limit)',
+               'scn_curb': '10 cm curb'}
+# 공개 맵 — World Collection SC4 의 원본과 변형
+PUBLIC_BATCH = fc.SIM_RESULTS / 'batch' / 'public_20261201'
+PUBLIC_ALL = PUBLIC_SET + PUBLIC_VARIANT_SET              # 아홉 맵(원본 그대로) + SC4 의 변형
+NOTE_PUBLIC = {'scn_wc_sc4': 'SC4 office strip', 'scn_wc_sc8': 'SC8 zigzag', 'scn_wc_sc2a': 'SC2a narrow passage',
+               'scn_wc_sc3': 'SC3 dead-end comb', 'scn_wc_maze_perfect': 'F1 maze (perfect)',
+               'scn_wc_maze_braid50': 'F1 maze (braid 50 %)', 'scn_wc_sc7a': 'SC7a clutter field (45 blocks)',
+               'scn_wc_sc7b': 'SC7b clutter field (90 blocks)', 'scn_wc_rp2': 'RP2 industrial warehouse',
+               'scn_wc_sc4_blocked': 'SC4 + door sills + barricade'}
 # 아홉 맵을 한 장에 놓을 때의 순서 — 본실험 여섯, 턱 둘, 턱이 섞인 하나
 ALL_MAPS = MAIN_SET + STEP_SET + MIXED_STEP_SET
 NOTE_ALL = {**NOTE, **NOTE_STEP, **NOTE_MIXED}
@@ -179,6 +199,21 @@ def main() -> None:
         cells = load(batches, STEP_FAMILY)
         report(cells, ' + '.join(b.name for b in batches), STEP_FAMILY)
         fc.save(draw(cells, STEP_FAMILY, NOTE_STEP), 'fig_step_experiment')
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == 'ladder':        # 턱 높이만 다른 여섯 맵
+        batches = [Path(sys.argv[2]) if len(sys.argv) > 2 else LADDER_BATCH, STEP_BATCH]
+        cells = load(batches, STEP_LADDER)
+        report(cells, ' + '.join(b.name for b in batches), STEP_LADDER)
+        fc.save(draw(cells, STEP_LADDER, NOTE_LADDER), 'fig_ladder_experiment')
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == 'public':        # 공개 맵의 원본과 변형
+        batch = Path(sys.argv[2]) if len(sys.argv) > 2 else PUBLIC_BATCH
+        with open(batch / 'runs.csv', newline='') as f:
+            have = {r['world'] for r in csv.DictReader(f)}
+        names = [n for n in PUBLIC_ALL if n in have]
+        cells = load(batch, names)
+        report(cells, batch.name, names)
+        fc.save(draw(cells, names, NOTE_PUBLIC), 'fig_public_experiment')
         return
     if len(sys.argv) > 1 and sys.argv[1] == 'all':           # 실험 맵 아홉 개
         batches = [MAIN_BATCH, STEP_BATCH, MIXED_BATCH]

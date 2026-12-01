@@ -374,3 +374,86 @@ def test_global_sensors_clearance_stays_below_switch_clearance(name):
     for key in ('min_takeoff_clearance', 'min_landing_clearance'):
         assert raised <= float(grid[key]) + 1e-9, (
             f'{NAV2_FILES[name].name}: 늘린 지상 여유 {raised:.2f} m 가 {key} 를 넘는다')
+
+
+# ---------------------------------------------------------------------------
+# 전역 지도 크기 · 계획 제한 시간 (큰 맵) — 2026-12-01
+# ---------------------------------------------------------------------------
+MAPS_DIR = ROOT / 'src/drobot_description/maps'
+
+
+def _launch_global_size_for():
+    """navigation.launch.py 의 _global_size_for 와 그 여유 상수 — launch 파일은 ROS 가 있어야 import 되므로 그 부분만 꺼낸다."""
+    import ast
+    import math
+    tree = ast.parse(LAUNCH_FILE.read_text())
+    ns = {'math': math}
+    for node in tree.body:
+        is_margin = isinstance(node, ast.Assign) and getattr(node.targets[0], 'id', '') == 'PRIOR_MAP_MARGIN_M'
+        is_func = isinstance(node, ast.FunctionDef) and node.name == '_global_size_for'
+        if is_margin or is_func:
+            exec(compile(ast.Module(body=[node], type_ignores=[]), str(LAUNCH_FILE), 'exec'), ns)
+    assert '_global_size_for' in ns and 'PRIOR_MAP_MARGIN_M' in ns, 'launch 에 _global_size_for 가 없다'
+    return ns['_global_size_for'], ns['PRIOR_MAP_MARGIN_M']
+
+
+def _map_extent(path: Path):
+    with open(path) as f:
+        head = next(ln for ln in f if ln.strip() and not ln.startswith('#')).split()
+    nx, ny, res, ox, oy = int(head[0]), int(head[1]), float(head[2]), float(head[3]), float(head[4])
+    return ox + nx * res, oy + ny * res
+
+
+@pytest.mark.parametrize('name', sorted(NAV2_FILES))
+def test_global_size_and_planner_timeout_keys_exist(name):
+    """
+    launch 가 큰 맵에서 덮어쓰는 키(전역 지도의 width · height, 플래너의 timeout)는 nav2 파일에 있어야 한다.
+
+    RewrittenYaml 은 없는 키를 조용히 지나간다 — 키가 없으면 전역 지도를 키운 줄 알고 30 x 20 m 로 돌게 된다.
+    전역 지도가 고정 크기(rolling_window: false)이고 원점이 (-2, -2) 라는 것도 본다 (맵 좌표가 그 가정으로 잡혀 있다).
+    """
+    nav2 = _load(NAV2_FILES[name])
+    gc = nav2['global_costmap']['global_costmap']['ros__parameters']
+    assert gc['rolling_window'] is False
+    assert (gc['width'], gc['height'], gc['origin_x'], gc['origin_y']) == (30, 20, -2.0, -2.0)
+    assert float(nav2['planner_server']['ros__parameters']['GridBased']['timeout']) > 0.0
+    # 컨트롤러가 보는 경로 길이: 파일의 값은 DWB 기본값(2.0) 그대로여야 한다 — 인자를 안 주면 기존 실험과 같은 동작이다
+    follow = nav2['controller_server']['ros__parameters']['FollowPath']
+    assert follow['forward_prune_distance'] == 2.0 and follow['prune_distance'] == 2.0
+    src = LAUNCH_FILE.read_text()
+    for key in ("g + 'width'", "g + 'height'", "'planner_server.ros__parameters.GridBased.timeout'",
+                "'controller_server.ros__parameters.FollowPath.forward_prune_distance'",
+                "'controller_server.ros__parameters.FollowPath.prune_distance'"):
+        assert key in src, f'launch 가 {key} 를 덮어쓰지 않는다'
+
+
+def test_global_map_grows_only_for_maps_that_do_not_fit():
+    """
+    우리가 만든 맵에서는 전역 지도가 그대로(30 x 20 m)이고, 공개 맵(scn_wc_*)에서는 그것을 여유 있게 덮는다.
+
+    기존 실험의 설정이 바뀌지 않는다는 것과, 큰 맵의 벽이 전역 지도 밖으로 나가지 않는다는 것을 같이 본다.
+    """
+    size_for, margin = _launch_global_size_for()
+    maps = sorted(MAPS_DIR.glob('*.heightmap'))
+    assert any(m.stem.startswith('scn_wc_') for m in maps) and any(m.stem == 'scn_loop' for m in maps)
+    grown = {}
+    for m in maps:
+        w, h = size_for(str(m), 30, 20, -2.0, -2.0)
+        x_max, y_max = _map_extent(m)
+        assert -2.0 + w >= x_max + margin - 1e-9 and -2.0 + h >= y_max + margin - 1e-9, m.stem
+        if (w, h) != (30, 20):
+            grown[m.stem] = (w, h)
+    assert all(k.startswith('scn_wc_') for k in grown), f'공개 맵이 아닌데 전역 지도가 바뀐다: {sorted(grown)}'
+    # 공개 맵 가운데 그대로 들어가는 것은 SC4 (26.2 x 13.8 m) 와 그 변형뿐이다
+    assert 'scn_wc_sc4' not in grown and 'scn_wc_sc4_blocked' not in grown
+    assert grown['scn_wc_sc8'] == (34, 25) and grown['scn_wc_rp2'] == (60, 41)
+    assert grown['scn_wc_maze_perfect'] == (30, 24)                     # 가로는 들어가고 세로만 넘는다
+
+
+def test_planner_only_tool_uses_the_same_global_size_rule():
+    """tools/planner_methods.sh 가 launch 와 같은 여유로 전역 지도를 키운다 (한쪽만 고치는 것을 막는다)."""
+    _, margin = _launch_global_size_for()
+    src = (ROOT / 'tools/planner_methods.sh').read_text()
+    assert '_global_size_for' in src
+    for axis in ('x', 'y'):
+        assert f"float(g['origin_{axis}']) + {margin!r} - 1e-9" in src, f'planner_methods.sh 의 {axis} 여유가 launch 와 다르다'
