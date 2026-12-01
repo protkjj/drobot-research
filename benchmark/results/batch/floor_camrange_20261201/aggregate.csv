@@ -1,0 +1,5 @@
+world,planner,energy,n,started,succeeded,success_rate,failed_attempts,time_mean_s,time_std_s,energy_mean_wh,energy_std_wh
+scn_tall,rover_only,estimated_v1,5,5,5,1.0,0,62.86,0.17,0.559,0.0
+scn_tall,proposed,estimated_v1,5,5,5,1.0,0,64.15,0.21,0.559,0.0
+scn_detour,rover_only,estimated_v1,5,5,5,1.0,1,78.88,0.53,0.707,0.001
+scn_detour,proposed,estimated_v1,5,5,5,1.0,0,81.41,0.96,0.707,0.001
