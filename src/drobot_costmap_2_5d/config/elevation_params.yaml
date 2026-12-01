@@ -79,7 +79,7 @@ elevation_layer:
     # 포인트 필터
     min_obstacle_height: -0.5        # m — 이보다 낮은 점은 노이즈로 간주
     max_obstacle_height: 3.0         # m — 천장 위는 무시
-    max_sensor_range: 4.0            # m — D435i depth 유효 범위
+    max_sensor_range: 4.0            # m — D435i depth 유효 범위. 카메라 점 · LiDAR 둘 다 (카메라는 2026-12-01 부터)
 
     # 몸체가 수평일 때만 센서 점을 넣는다 (2026-11-30).
     # TF 는 EKF two_d_mode 라 몸체 기울기를 모른다. 턱을 넘는 동안(2 cm 문턱에서 ±4.9°)의 카메라 점은

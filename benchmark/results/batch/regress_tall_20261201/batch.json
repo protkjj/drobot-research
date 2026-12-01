@@ -1,0 +1,30 @@
+{
+  "started": "2026-12-01T16:47:43",
+  "finished": "2026-12-01T16:56:58",
+  "worlds": [
+    "scn_tall"
+  ],
+  "planners": [
+    "shortest_hybrid",
+    "rover_only"
+  ],
+  "energy": [
+    "estimated_v1"
+  ],
+  "repeats": 3,
+  "retries": 2,
+  "launch_args": "use_prior_map:=true slam:=false global_sensors:=false",
+  "flight_backend": "gz_multicopter",
+  "summary": "none",
+  "run_timeout_s": 180.0,
+  "attempt_timeout_s": 600.0,
+  "runs_planned": 6,
+  "resumed_with_done": 0,
+  "git_commit": "db8bbe0a8aefe09e5a83a896800a752f32167daa",
+  "git_modified_tracked_files": 0,
+  "runs_done": 6,
+  "failed_attempts": 0,
+  "runs_retried": 0,
+  "runs_not_started": 0,
+  "interrupted": false
+}
