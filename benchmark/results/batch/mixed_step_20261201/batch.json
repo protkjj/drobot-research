@@ -28,5 +28,16 @@
   "failed_attempts": 0,
   "runs_retried": 0,
   "runs_not_started": 0,
-  "interrupted": false
+  "interrupted": false,
+  "energy_recomputed": [
+    {
+      "date": "2026-12-01",
+      "git_commit": "5972dca03aa859396cb71595311a371e2f49eb48",
+      "energy_cells_changed": 20,
+      "conditions_changed": [
+        "scn_mixed_step · proposed"
+      ],
+      "max_change_wh": 0.004
+    }
+  ]
 }

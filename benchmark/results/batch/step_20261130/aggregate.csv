@@ -1,8 +1,8 @@
 world,planner,energy,n,started,succeeded,success_rate,failed_attempts,time_mean_s,time_std_s,energy_mean_wh,energy_std_wh
-scn_sill,proposed,estimated_v1,10,10,10,1.0,0,55.24,1.61,0.542,0.0
-scn_sill,rover_only,estimated_v1,10,10,10,1.0,0,53.65,1.65,0.542,0.0
+scn_sill,proposed,estimated_v1,10,10,10,1.0,0,55.24,1.61,0.546,0.0
+scn_sill,rover_only,estimated_v1,10,10,10,1.0,0,53.65,1.65,0.546,0.001
 scn_sill,drone_only,estimated_v1,10,10,10,1.0,0,61.09,0.21,12.963,0.012
-scn_sill,shortest_hybrid,estimated_v1,10,10,10,1.0,1,54.52,1.69,0.542,0.0
+scn_sill,shortest_hybrid,estimated_v1,10,10,10,1.0,1,54.52,1.69,0.546,0.0
 scn_curb,proposed,estimated_v1,10,10,10,1.0,0,67.54,0.2,0.701,0.0
 scn_curb,rover_only,estimated_v1,10,10,10,1.0,0,66.12,0.18,0.701,0.0
 scn_curb,drone_only,estimated_v1,10,10,10,1.0,0,61.02,0.12,12.969,0.009
