@@ -540,6 +540,14 @@ tools/run_batch.py --worlds scn_mixed --planners proposed rover_only shortest_hy
   `planner_server` 를 이름으로 전부 죽이므로 (ROS 도메인이 달라도) `tools/planner_sensitivity.sh` 같은
   플래너 단독 실행과 겹치면 그쪽 결과가 깨진다. 2026-11-29 에 실제로 한 줄을 깼다.
 - 옵션 전체와 열의 뜻은 `tools/run_batch.py` 머리말에 있다.
+- **ROS 를 직접 설치한 머신(Docker · ssh 없음)에서는** `--sync tools/sync_local.sh` 를 준다 (2026-12-01).
+  sync.sh 의 `run` · `stop` 을 그 머신에서 바로 한다 — 순서 · 환경 변수 · 결과 JSON 이 같다. 시작 전에 직접 띄운 시뮬을 끌 것
+  (stop 이 이 머신의 시뮬 · Nav2 · 모드 관리자를 이름으로 전부 죽인다).
+  ```bash
+  tools/run_batch.py --sync tools/sync_local.sh --worlds scn_loop --energy estimated_v1 --repeats 10 \
+      --flight-backend gz_multicopter --launch-args "use_prior_map:=true slam:=false" \
+      --out benchmark/results/batch/loop_scanbias_20261201
+  ```
 - `batch.json` 에 그 배치를 돌린 코드의 커밋이 남는다. 몇 시간짜리 배치가 끊기면 같은 인자에 `--resume` 을 붙여
   같은 폴더에서 이어 돌린다 (끝난 실행은 건너뛴다).
 
