@@ -16,7 +16,7 @@
 //     Impassable        천장까지 막힘 또는 판정 불가        cost 254 (LETHAL)
 //
 // traversability 판정 지표 3개
-//     1. 경사도   — 국부 평면 피팅의 법선 각도
+//     1. 경사도   — 국부 평면 피팅의 법선 각도 (짧은 턱은 경사로 보지 않는다 — slopeBlocks)
 //     2. 거칠기   — 국부 영역 고도 표준편차
 //     3. 단차     — 인접 셀 간 고도 차이
 //
@@ -37,16 +37,20 @@
 
 #include <atomic>
 #include <cmath>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <nav2_costmap_2d/costmap_layer.hpp>
 #include <nav2_costmap_2d/layered_costmap.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
+#include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/joint_state.hpp>
 #include <sensor_msgs/msg/laser_scan.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
@@ -145,6 +149,50 @@ double maxJointDeviation(
   const std::vector<std::string> & names, const std::vector<double> & positions,
   const std::vector<std::string> & want_names, const std::vector<double> & want_positions);
 
+/// 몸체 자세(쿼터니언)가 수평에서 기울어진 각 (rad) — 몸체 z 축과 수직축 사이의 각. 요와 무관하다.
+double tiltFromQuaternion(double x, double y, double z, double w);
+
+/// 몸체 기울기 기록 — 센서 한 장을 찍은 시각 둘레에 몸체가 기울어 있었는지 본다 (level_gate.*).
+///
+/// 2026-11-30: 2 cm 문턱을 넘는 1.6 s 동안 몸체가 ±4.9° 기울었다 (앞바퀴가 올라설 때
+/// 들리고, 뒷바퀴가 올라설 때 숙인다). TF 의 odom -> base_footprint 는 EKF two_d_mode 라
+/// 기울기가 없어서, 그동안의 카메라 점은 앞쪽 바닥을 -0.19 ~ +0.17 m 로 옮겨 놓았다.
+/// 높이 통계는 지우지 않고 쌓으므로 그 칸들이 '거칠다(표준편차 > 0.03 m)' 또는
+/// '높다(최대 > 0.15 m)' 로 막혔고, 카메라가 다시 볼 수 없는 가까운 칸(0.83 m 안)은 막힌 채
+/// 남았다 — 지역 지도에서 로봇이 턱을 넘자마자 30 s 씩 섰다.
+/// 그래서 기울어 있는 동안의 센서 점은 넣지 않는다 (그동안 지도는 직전 그대로다).
+class TiltHistory
+{
+public:
+  /// 표본 하나 (t 는 측정 시각 s). 시각이 1 s 넘게 거꾸로 가면(시뮬 재시작) 지우고 새로 시작한다.
+  void add(double t, double tilt_rad);
+  /// [t - window, t + window] 안에서 가장 큰 기울기 (rad). 그 구간에 표본이 없으면 음수.
+  double maxAround(double t, double window) const;
+  size_t size() const {return samples_.size();}
+
+  /// 이보다 오래된 표본은 버린다 (s). 센서 한 장이 늦게 와도 그 시각의 기울기가 남아 있을 만큼.
+  static constexpr double kKeepSec = 5.0;
+
+private:
+  std::deque<std::pair<double, double>> samples_;   ///< (시각, 기울기) — 시각 오름차순
+};
+
+/// 경사 규칙이 이 칸을 막는가 (ElevationLayer::classify).
+///   slope_deg — 3x3 이웃에 맞춘 평면의 경사
+///   rise      — step_span 반경 안(주행 가능 높이 칸끼리)의 높이 차. 음수면 재지 않았다 (예전 규칙)
+///
+/// 3x3 평면은 수직 턱도 경사로 읽는다 — 높이 h 인 턱 옆 칸의 경사는 atan(h / (2 * 해상도)) 이라
+/// 5 cm 격자에서 2.7 cm 턱이 벌써 15° 다. 단차 한계(max_step_height 0.05 m)까지는 넘는다고 해 놓고
+/// 실제로는 2.7 cm 부터 막고 있었다 (documents/REQUIREMENTS_TRACE.md F-1).
+/// 그래서 둘레 step_span 안에서 max_step 이하만 오르는 곳은 '경사' 가 아니라 '턱' 으로 본다 —
+/// 턱은 단차 규칙이 따로 막는다. 한계보다 가파른 경사가 step_span 넘게 이어지면
+/// (2 * step_span * tan(max_slope) > max_step 일 때) 오름이 max_step 을 넘으므로 예전처럼 막힌다.
+bool slopeBlocks(double slope_deg, double rise, double max_slope_deg, double max_step);
+
+/// 높이 비교의 여유 (m). 높이는 float 로 쌓아서 0.05 m 턱의 높이 차가 0.05000000075 로 나온다 —
+/// 이 여유가 없으면 '한계 이하' 인 턱이 한계와 같을 때만 막힌다.
+constexpr double kStepEps = 1e-4;
+
 
 class ElevationLayer : public nav2_costmap_2d::CostmapLayer
 {
@@ -191,6 +239,12 @@ private:
   void pointCloudCallback(sensor_msgs::msg::PointCloud2::ConstSharedPtr msg);
   void laserScanCallback(sensor_msgs::msg::LaserScan::ConstSharedPtr msg);
   void jointStateCallback(sensor_msgs::msg::JointState::ConstSharedPtr msg);
+  void imuCallback(sensor_msgs::msg::Imu::ConstSharedPtr msg);
+  void tiltOdomCallback(nav_msgs::msg::Odometry::ConstSharedPtr msg);
+
+  /// 그 시각 둘레에 몸체가 기울어 있었나 (level_gate). 기록이 없으면 false — 막지 않는다.
+  /// worst_deg 가 있으면 그 구간의 최대 기울기(도)를 넣는다.
+  bool tiltedAt(const rclcpp::Time & stamp, double * worst_deg = nullptr) const;
 
   /// 센서 프레임의 점을 costmap 전역 프레임으로 옮기는 변환을 얻는다.
   /// Layer 기반 클래스가 tf_ 버퍼를 제공하므로 그걸 쓴다.
@@ -208,6 +262,10 @@ private:
 
   /// 인접 셀과의 최대 고도차 (m)
   double maxStepHeight(unsigned int mx, unsigned int my) const;
+
+  /// 둘레 step_span 칸 안의 높이 차 (m) — 주행 가능 높이(<= rover_traversable_max) 칸들의
+  /// 평균 높이의 최대 - 최소
+  double localRise(unsigned int mx, unsigned int my) const;
 
   /// 디버그용 높이맵 퍼블리시
   void publishElevationGrid();
@@ -264,6 +322,10 @@ private:
   double max_slope_deg_ = 15.0;
   double max_roughness_ = 0.03;
   double max_step_height_ = 0.05;
+  /// 이 반경(m) 안에서 max_step_height 이하만 오르면 경사 규칙을 적용하지 않는다 (slopeBlocks).
+  /// 바퀴 축간 거리쯤 — 그 안에 다른 단이 있으면 몸체가 턱 하나보다 더 기운다. 0 이면 끔.
+  double step_span_ = 0.0;
+  int step_span_cells_ = 0;
 
   // cost 값
   unsigned char cost_free_ = 0;
@@ -301,6 +363,21 @@ private:
   std::atomic<bool> rover_pose_ok_{true};
   bool rover_pose_known_ = false;
 
+  // 몸체가 수평일 때만 센서 점을 넣는다 (level_gate.*, TiltHistory). 2026-11-30
+  //   기울기는 자세가 실린 토픽에서 읽는다 — IMU(imu_topic) 나 오도메트리(odom_topic).
+  //   시뮬의 /odom 은 Gazebo 가 낸 실제 자세라 기울기가 들어 있고 (OdometryPublisher dimensions 3),
+  //   scn_* 월드에는 IMU 시스템이 없어 /imu 가 나오지 않는다. 실물에서는 IMU 자세를 넣는다.
+  //   둘 다 비어 있으면 이 검사를 하지 않는다. 기록이 아직 없을 때도 막지 않는다.
+  std::string imu_topic_;
+  std::string tilt_odom_topic_;
+  double max_tilt_rad_ = 0.0;
+  double tilt_window_ = 0.15;
+  TiltHistory tilt_;
+  mutable std::mutex tilt_mutex_;
+  std::atomic<bool> was_tilted_{false};
+  double tilted_since_ = 0.0;                       ///< 기울기 시작 시각 (점군 콜백에서만 쓴다)
+  static constexpr double kTiltWarnSec = 5.0;       ///< 이보다 오래 기울어 있으면 경고
+
   /// 정답 높이맵 파일 경로. 비어 있으면 쓰지 않는다 (센서만으로 동작).
   std::string prior_map_;
 
@@ -313,6 +390,8 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
   rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr scan_sub_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_sub_;
+  rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr tilt_odom_sub_;
   rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr elevation_pub_;
 
   std::string global_frame_;

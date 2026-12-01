@@ -1,0 +1,10 @@
+world,planner,energy,repeat,attempts,result,success,duration_s,distance_m,takeoffs,total_energy_wh,ground_energy_wh,flight_energy_wh,planner_time_s,json
+scn_tall,proposed,estimated_v1,1,1,succeeded,True,54.09,18.282,0,0.559,0.559,0.0,0.816,scn_tall__proposed__estimated_v1__r01_a1.json
+scn_tall,rover_only,estimated_v1,1,1,succeeded,True,53.65,18.288,0,0.559,0.559,0.0,0.32,scn_tall__rover_only__estimated_v1__r01_a1.json
+scn_tall,shortest_hybrid,estimated_v1,1,1,succeeded,True,55.63,18.427,0,0.563,0.563,0.0,0.779,scn_tall__shortest_hybrid__estimated_v1__r01_a1.json
+scn_tall,proposed,estimated_v1,2,1,succeeded,True,54.15,18.283,0,0.559,0.559,0.0,0.821,scn_tall__proposed__estimated_v1__r02_a1.json
+scn_tall,rover_only,estimated_v1,2,1,succeeded,True,53.86,18.277,0,0.559,0.559,0.0,0.323,scn_tall__rover_only__estimated_v1__r02_a1.json
+scn_tall,shortest_hybrid,estimated_v1,2,1,succeeded,True,56.56,18.233,0,0.557,0.557,0.0,0.78,scn_tall__shortest_hybrid__estimated_v1__r02_a1.json
+scn_tall,proposed,estimated_v1,3,1,succeeded,True,54.01,18.28,0,0.559,0.559,0.0,0.82,scn_tall__proposed__estimated_v1__r03_a1.json
+scn_tall,rover_only,estimated_v1,3,1,succeeded,True,53.5,18.292,0,0.559,0.559,0.0,0.317,scn_tall__rover_only__estimated_v1__r03_a1.json
+scn_tall,shortest_hybrid,estimated_v1,3,1,succeeded,True,55.48,18.421,0,0.563,0.563,0.0,0.783,scn_tall__shortest_hybrid__estimated_v1__r03_a1.json

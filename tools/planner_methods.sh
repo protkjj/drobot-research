@@ -28,6 +28,11 @@
 #     SET=estimated_v0 tools/planner_methods.sh
 #     TIMEOUT=10 tools/planner_methods.sh                        # 플래너 제한 시간 (기본: nav2 yaml 값)
 #     MAPS_DIR=<폴더> START="1 2" GOAL="19 2" WORLDS=<새 맵> tools/planner_methods.sh   # 등록 전 맵
+#     SET_PARAMS="ceiling_height=3.5" ... tools/planner_methods.sh   # GridBased 의 값을 더 덮어쓴다 (키=값, 공백으로 구분)
+#     SET_GLOBAL="fly_over_max=2.55 ceiling_height=3.5" ...        # 전역 지도(global_costmap) 블록의 값을 덮어쓴다 (시험용).
+#                                                                  천장을 바꿀 때는 SET_PARAMS 의 ceiling_height 와 같이 준다
+#     GLOBAL_SIZE="35 35" ... tools/planner_methods.sh           # 전역 지도를 키운다 (m, 가로 세로). 원점은 그대로
+#                                                                  (-2, -2) 라 맵은 x 0 ~ 가로-4, y 0 ~ 세로-4 안에 있어야 한다
 #
 # 출력: 표준출력(표) + dumps/methods_<시각>.tsv · .json
 set -u
@@ -38,6 +43,9 @@ METHODS=${METHODS:-"rover_only drone_only shortest_hybrid proposed"}
 SET=${SET:-estimated_v1}
 DOMAIN=${DOMAIN:-89}
 TIMEOUT=${TIMEOUT:-}     # 비우면 nav2 yaml 의 planner timeout 그대로
+GLOBAL_SIZE=${GLOBAL_SIZE:-}   # "가로 세로" (m) — 비우면 nav2 yaml 의 전역 지도 크기 (30 x 20)
+SET_PARAMS=${SET_PARAMS:-}     # "키=값 키=값" — GridBased 블록의 값을 더 덮어쓴다 (시험용)
+SET_GLOBAL=${SET_GLOBAL:-}     # "키=값 키=값" — global_costmap 블록에서 그 키가 든 줄(정확히 하나)을 덮어쓴다 (시험용)
 START=${START:-}         # "x y" — 비우면 spawn_positions.yaml
 GOAL=${GOAL:-}
 if { [ -n "$START" ] && [ -z "$GOAL" ]; } || { [ -z "$START" ] && [ -n "$GOAL" ]; }; then
@@ -72,7 +80,7 @@ if pgrep -f "gz sim" > /dev/null; then
   exit 1
 fi
 
-HEADER="월드\t세트\t방식\t결과\tE_Wh\tT_s\t전환\t지상_m\t비행_m\t수직_m\tE지상_Wh\tE비행_Wh\tE전환_Wh\t목적값\t여유비용\t확장_노드\t계획_s\tmodal\tobjective"
+HEADER="월드\t세트\t방식\t결과\tE_Wh\tT_s\t전환\t지상_m\t비행_m\t수직_m\tE지상_Wh\tE비행_Wh\tE전환_Wh\t목적값\t여유비용\t확장_노드\t계획_s\tmodal\tobjective\t턱_회\tE턱_Wh"
 printf "%b\n" "$HEADER" > "$OUT"
 
 for W in $WORLDS; do for M in $METHODS; do
@@ -82,9 +90,9 @@ for W in $WORLDS; do for M in $METHODS; do
   [ -f "$MAP" ] || { echo "prior map 이 없다: $MAP" >&2; exit 1; }
 
   # 파라미터 파일 만들기 + 출발·목표 읽기. 덮어쓸 줄이 정확히 한 번씩 있어야 한다.
-  POSE=$(python3 - "$SRC" "$P" "$VARIANTS" "$SPAWNS" "$W" "$M" "$MAP" "$TIMEOUT" "$START" "$GOAL" <<'PY'
+  POSE=$(python3 - "$SRC" "$P" "$VARIANTS" "$SPAWNS" "$W" "$M" "$MAP" "$TIMEOUT" "$START" "$GOAL" "$GLOBAL_SIZE" "$SET_PARAMS" "$SET_GLOBAL" <<'PY'
 import math, re, sys, yaml
-src, dst, variants, spawns, world, method, prior, timeout, start, goal = sys.argv[1:11]
+src, dst, variants, spawns, world, method, prior, timeout, start, goal, gsize, extra, gextra = sys.argv[1:14]
 methods = yaml.safe_load(open(variants))['methods']
 if method not in methods:
     sys.exit(f"모르는 방식 '{method}' — 아는 것: {', '.join(methods)}")
@@ -108,6 +116,25 @@ for k, v in over.items():
     txt = put(k, v, txt)
 if timeout:
     txt = put('timeout', float(timeout), txt)
+for kv in extra.split():
+    k, v = kv.split('=', 1)
+    txt = put(k, yaml.safe_load(v), txt)
+gset = [kv.split('=', 1) for kv in gextra.split()]
+if gsize:
+    # 전역 지도 크기 — global_costmap 블록 안의 width · height 줄 (정수 m)
+    gw, gh = (int(v) for v in gsize.split())
+    gset += [('width', gw), ('height', gh)]
+if gset:
+    blk = re.search(r'^global_costmap:\n(?:(?:[ \t]+.*|[ \t]*)\n)+', txt, re.M)
+    if not blk:
+        sys.exit('nav2 파일에 global_costmap 블록이 없다')
+    body = blk.group(0)
+    for key, value in gset:
+        pat = re.compile(rf'^([ \t]+{re.escape(key)}:)[ \t]*[^#\n]*', re.M)
+        if len(pat.findall(body)) != 1:
+            sys.exit(f'global_costmap 에 {key} 줄이 정확히 하나가 아니다')
+        body = pat.sub(lambda m: f'{m.group(1)} {value}  ', body)
+    txt = txt[:blk.start()] + body + txt[blk.end():]
 n = txt.count('prior_map: ""')
 if n < 1:
     sys.exit('nav2 파일에 prior_map: "" 이 없다')
@@ -151,26 +178,28 @@ w, s, m, want_modal, want_obj = sys.argv[2:7]
 blank = [''] * 13
 cfg = re.search(r"설정 완료: modal=(\S+), objective=(\S+),", txt)
 if not cfg:
-    print('\t'.join([w, s, m, '플래너가 안 떴다'] + blank + ['', '']))
+    print('\t'.join([w, s, m, '플래너가 안 떴다'] + blank + ['', '', '', '']))
     sys.exit()
 modal, obj = cfg.groups()
 if (modal, obj) != (want_modal, want_obj):
-    print('\t'.join([w, s, m, f'설정 불일치 (원한 것 {want_modal}/{want_obj})'] + blank + [modal, obj]))
+    print('\t'.join([w, s, m, f'설정 불일치 (원한 것 {want_modal}/{want_obj})'] + blank + [modal, obj, '', '']))
     sys.exit()
 plan = re.search(
     r"경로 생성: C=([\d.]+) \(E=([\d.]+)Wh T=([\d.]+)s 전환=(\d+) 여유비용=([\d.]+)\) \| "
     r"(\d+) 노드 확장, \d+ 점, ([\d.]+)s \|.*?\| "
-    r"지상 ([\d.]+) m \(([\d.]+)Wh\) 비행 ([\d.]+) m \(([\d.]+)Wh\) 수직 ([\d.]+) m 전환에너지 ([\d.]+)Wh", txt)
+    r"지상 ([\d.]+) m \(([\d.]+)Wh\) 비행 ([\d.]+) m \(([\d.]+)Wh\) 수직 ([\d.]+) m 전환에너지 ([\d.]+)Wh"
+    r"(?: 턱 (\d+) 회 \(([\d.]+)Wh\))?", txt)
 if not plan:
     fail = re.search(r"경로를 찾지 못했다 \(([^,]+), (\d+) 노드", txt)
     why = fail.group(1) if fail else '로그에 결과 없음'
     row = [w, s, m, {'해 없음': '경로 없음'}.get(why, why)] + blank
     if fail:
         row[4 + 11] = fail.group(2)
-    print('\t'.join(row + [modal, obj]))
+    print('\t'.join(row + [modal, obj, '', '']))
     sys.exit()
-C, E, T, sw, clr, nexp, dt, dg, eg, da, ea, dv, es = plan.groups()
-print('\t'.join([w, s, m, '성공', E, T, sw, dg, da, dv, eg, ea, es, C, clr, nexp, dt, modal, obj]))
+C, E, T, sw, clr, nexp, dt, dg, eg, da, ea, dv, es, nstep, estep = plan.groups()
+print('\t'.join([w, s, m, '성공', E, T, sw, dg, da, dv, eg, ea, es, C, clr, nexp, dt, modal, obj,
+                 nstep or '0', estep or '0']))
 PY
   tail -1 "$OUT" | awk -F'\t' '{printf "  %-18s %-19s %-10s E=%-7s T=%-6s 전환=%-2s 지상=%-6s 비행=%-6s (%s s)\n", $1, $3, $4, $5, $6, $7, $8, $9, $17}'
   cp "$LOG" "$REPO/dumps/methods_${STAMP}_${W}_${M}.log" 2>/dev/null
@@ -184,7 +213,7 @@ from pathlib import Path
 path, repo, setname = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
 rows = list(csv.DictReader(open(path), delimiter='\t'))
 num = ('E_Wh', 'T_s', '전환', '지상_m', '비행_m', '수직_m', 'E지상_Wh', 'E비행_Wh', 'E전환_Wh',
-       '목적값', '여유비용', '확장_노드', '계획_s')
+       '목적값', '여유비용', '확장_노드', '계획_s', '턱_회', 'E턱_Wh')
 for r in rows:
     for k in num:
         r[k] = float(r[k]) if r[k] not in ('', None) else None
@@ -211,7 +240,8 @@ for r in rows:
         hops = r['전환'] / 2.0
         r['E비교_Wh'] = round(
             coeff.ground_wh_per_m * r['지상_m'] + coeff.air_wh_per_m * r['비행_m']
-            + hops * (coeff.takeoff_wh + coeff.landing_wh) + coeff.wh_per_altitude_m * r['수직_m'], 4)
+            + hops * (coeff.takeoff_wh + coeff.landing_wh) + coeff.wh_per_altitude_m * r['수직_m']
+            + (r['E턱_Wh'] or 0.0), 4)           # 낮은 턱을 밟고 올라선 값 (세트의 step_over, 플래너가 센 그대로)
     else:
         r['E비교_Wh'] = r['E_Wh']
 
@@ -251,7 +281,7 @@ print()
 print(f"에너지 세트 {rows[0]['세트']} — 실제 플래너(C++) 단독 실행. E 는 모든 방식에 같은 식으로 매긴 값" if rows else '결과 없음')
 for w in worlds:
     print(f'\n{w}')
-    print(f"  {'방식':<17}{'결과':<9}{'E Wh':>7}{'T s':>8}{'전환':>4}{'지상 m':>8}{'비행 m':>8}{'길이3D m':>9}  비고")
+    print(f"  {'방식':<17}{'결과':<9}{'E Wh':>7}{'T s':>8}{'전환':>4}{'지상 m':>8}{'비행 m':>8}{'길이3D m':>9}{'턱':>4}  비고")
     for r in rows:
         if r['월드'] != w:
             continue
@@ -259,7 +289,7 @@ for w in worlds:
             print(f"  {r['방식']:<17}{r['결과']}")
             continue
         print(f"  {r['방식']:<17}{r['결과']:<9}{r['E비교_Wh']:>7.2f}{r['T_s']:>8.1f}{int(r['전환']):>4d}"
-              f"{r['지상_m']:>8.2f}{r['비행_m']:>8.2f}{r['길이3D_m']:>9.2f}  {r['비고']}")
+              f"{r['지상_m']:>8.2f}{r['비행_m']:>8.2f}{r['길이3D_m']:>9.2f}{int(r['턱_회'] or 0):>4d}  {r['비고']}")
 if marginal:
     print(f"\n[주의] 최단거리 판정이 경계에 걸린 맵: {', '.join(marginal)}")
     print('       이 맵들에서 shortest_hybrid 가 넘어간 것은 격자 오차 때문이다. 최단거리와의 비교 근거로 쓰지 말 것.')

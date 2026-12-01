@@ -120,6 +120,16 @@ energy_model:
       # 등반 중 속도 배수 (평지 대비). 0.5 면 절반 속도.
       speed_factor: 0.4
 
+    # ===== 낮은 턱 밟고 지나가기 (step_over) =====
+    # 이 세트에서는 쓰지 않는다 — 값을 정하지 않았다. 표는 자리만 채운 것이다 (꺼져 있으면 읽지 않는다).
+    # 켜는 법과 값의 뜻은 energy_params_estimated_v1.yaml 의 같은 블록에 있다.
+    step_over:
+      enabled: false
+      min_rise: 0.015
+      heights: [0.05]
+      energy_wh: [0.0]
+      extra_time_s: [0.0]
+
     # ===== 모드 전환 비용 =====
     # 정의: 전환에 이착륙을 포함한다.
     #   Ground -> Air : 서보 전환 + spin-up + 이륙

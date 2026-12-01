@@ -1,0 +1,5 @@
+world,planner,energy,repeat,attempts,result,success,duration_s,distance_m,takeoffs,total_energy_wh,ground_energy_wh,flight_energy_wh,planner_time_s,json
+scn_tall,shortest_hybrid,estimated_v1,1,1,succeeded,True,54.32,18.216,0,0.557,0.557,0.0,0.89,scn_tall__shortest_hybrid__estimated_v1__r01_a1.json
+scn_tall,shortest_hybrid,estimated_v1,2,1,succeeded,True,54.17,18.218,0,0.557,0.557,0.0,0.898,scn_tall__shortest_hybrid__estimated_v1__r02_a1.json
+scn_tall,shortest_hybrid,estimated_v1,3,1,succeeded,True,54.13,18.214,0,0.557,0.557,0.0,0.887,scn_tall__shortest_hybrid__estimated_v1__r03_a1.json
+scn_tall,shortest_hybrid,estimated_v1,4,1,succeeded,True,54.14,18.223,0,0.557,0.557,0.0,0.893,scn_tall__shortest_hybrid__estimated_v1__r04_a1.json

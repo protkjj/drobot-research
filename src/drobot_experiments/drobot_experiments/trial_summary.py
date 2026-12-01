@@ -82,11 +82,12 @@ UNKNOWN = ""
 
 
 def path_length(points) -> float:
-    """[[t, x, y, yaw], ...] 또는 [[x, y, z], ...] 의 누적 이동거리."""
+    """[[t, x, y, yaw(, z)], ...] 또는 [[x, y, z], ...] 의 누적 이동거리 (수평)."""
     if not points or len(points) < 2:
         return 0.0
-    # odom 은 (t, x, y, yaw), plan 은 (x, y, z) 라 좌표 위치가 다르다
-    xy = ([(p[1], p[2]) for p in points] if len(points[0]) == 4
+    # odom 은 (t, x, y, yaw) 또는 높이를 붙인 (t, x, y, yaw, z), plan 은 (x, y, z) 라 좌표 위치가 다르다.
+    # '== 4' 로 가르면 높이가 붙은 기록을 plan 으로 읽어 (t, x) 의 길이를 낸다.
+    xy = ([(p[1], p[2]) for p in points] if len(points[0]) >= 4
           else [(p[0], p[1]) for p in points])
     return sum(math.dist(xy[i], xy[i + 1]) for i in range(len(xy) - 1))
 

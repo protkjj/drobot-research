@@ -49,6 +49,12 @@ worlds:
   scn_tall:           {x: 1.0, y: 3.0, goal_x: 19.0, goal_y: 3.0}
   scn_detour:         {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
   scn_mixed_wide:     {x: 1.0, y: 5.0, goal_x: 19.0, goal_y: 5.0}
+  # 밟고 지나가는 4 cm 문턱 — scn_detour 와 같은 방 · 같은 출발과 목표 (2026-11-30)
+  scn_sill:           {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
+  # 같은 자리의 10 cm 턱 — 못 넘어 돌아간다
+  scn_curb:           {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
+  # 10 cm 단(통로에 4 cm 문턱) + 막힌 바리케이드 — 밟고 지나가기 · 우회 · 비행이 한 경로에 (2026-12-01)
+  scn_mixed_step:     {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
 
 # world 목록에 없는 맵은 이 좌표 사용
 default: {x: 0.0, y: 1.5}

@@ -1,0 +1,29 @@
+{
+  "started": "2026-11-30T04:06:50",
+  "finished": "2026-11-30T04:12:22",
+  "worlds": [
+    "scn_tall"
+  ],
+  "planners": [
+    "proposed",
+    "rover_only"
+  ],
+  "energy": [
+    "estimated_v1"
+  ],
+  "repeats": 2,
+  "retries": 2,
+  "launch_args": "use_prior_map:=true slam:=false global_sensors:=false",
+  "summary": "none",
+  "run_timeout_s": 330.0,
+  "attempt_timeout_s": 750.0,
+  "runs_planned": 4,
+  "resumed_with_done": 0,
+  "git_commit": "70231494ac82bd3328a53e85f7a43378f9f99947",
+  "git_modified_tracked_files": 4,
+  "runs_done": 4,
+  "failed_attempts": 0,
+  "runs_retried": 0,
+  "runs_not_started": 0,
+  "interrupted": false
+}

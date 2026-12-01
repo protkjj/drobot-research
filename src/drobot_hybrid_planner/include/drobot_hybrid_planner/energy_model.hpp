@@ -28,6 +28,7 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_lifecycle/lifecycle_node.hpp>
@@ -45,6 +46,9 @@ namespace drobot_hybrid_planner
 struct CostAccumulator
 {
   double e_ground = 0.0;      ///< 지상 주행 에너지 (Wh)
+  /// 낮은 턱을 밟고 올라서는 에너지 (Wh, EnergyModel::stepOver). 지상 주행의 일부지만 거리에
+  /// 비례하지 않아 따로 둔다 — e_ground 는 '거리 x 계수' 그대로 남는다.
+  double e_step = 0.0;
   double e_air_horiz = 0.0;   ///< 수평 비행 에너지 (Wh)
   double e_air_vert = 0.0;    ///< 수직 이동 에너지 (Wh)
   double e_switch = 0.0;      ///< 모드 전환 에너지 (Wh)
@@ -55,14 +59,15 @@ struct CostAccumulator
   double dist_vert = 0.0;     ///< 이착륙·고도 변경으로 오르내린 거리 (m)
   int n_takeoff = 0;
   int n_landing = 0;
+  int n_step = 0;             ///< 밟고 올라선 턱의 수
 
   /// 경로 여유 페널티 (무차원). 에너지·시간이 아니라 '장애물에 붙어 간 정도' 의 비용이다.
   /// EnergyModel::cost 에 그대로 더해지고, eTotal() 같은 에너지 집계에는 안 들어간다.
   /// ProblemSpec 의 clearance_weight 가 0 이면 항상 0 이다 (벤치마크·테스트 기본).
   double clearance_penalty = 0.0;
 
-  /// 이동 에너지 = 지상 + 비행(수평+수직). 전환 에너지는 제외.
-  double eMotion() const {return e_ground + e_air_horiz + e_air_vert;}
+  /// 이동 에너지 = 지상(주행 + 턱) + 비행(수평+수직). 전환 에너지는 제외.
+  double eMotion() const {return e_ground + e_step + e_air_horiz + e_air_vert;}
   double eAir() const {return e_air_horiz + e_air_vert;}
   /// 실제로 배터리에서 빠지는 총 에너지 (가중치 없음)
   double eTotal() const {return eMotion() + e_switch;}
@@ -72,6 +77,7 @@ struct CostAccumulator
   {
     CostAccumulator r;
     r.e_ground = e_ground + o.e_ground;
+    r.e_step = e_step + o.e_step;
     r.e_air_horiz = e_air_horiz + o.e_air_horiz;
     r.e_air_vert = e_air_vert + o.e_air_vert;
     r.e_switch = e_switch + o.e_switch;
@@ -81,6 +87,7 @@ struct CostAccumulator
     r.dist_vert = dist_vert + o.dist_vert;
     r.n_takeoff = n_takeoff + o.n_takeoff;
     r.n_landing = n_landing + o.n_landing;
+    r.n_step = n_step + o.n_step;
     r.clearance_penalty = clearance_penalty + o.clearance_penalty;
     return r;
   }
@@ -171,6 +178,23 @@ public:
   ///       훨씬 크다.
   CostAccumulator roverClimbMove(double dist, double delta_h) const;
 
+  /// 낮은 턱(단차 한계 이하)을 밟고 올라설 때 한 번 더하는 비용. rise = 한 번에 올라간 높이 (m).
+  ///
+  /// 에너지 세트의 step_over 표(높이 → 에너지 · 추가 시간)에서 읽는다. 표의 높이 사이는 직선으로
+  /// 잇고, 첫 높이 아래는 0 에서 첫 점까지 직선, 마지막 높이 위는 마지막 값이다. 꺼져 있거나
+  /// rise 가 min_rise 보다 작으면 0 이다 (내려갈 때도 0 — rise 가 음수다).
+  ///
+  /// 주행 거리의 에너지 · 시간은 여기 없다 — groundMove 에 더해 쓴다. 밟고넘기 modal 의
+  /// roverClimbMove 와는 별개다: 그쪽은 0.7 m 까지 타고 넘는 등반이고, 이것은 hybrid ·
+  /// rover_detour modal 이 '바닥' 으로 보고 지나가는 몇 cm 턱의 값이다.
+  CostAccumulator stepOver(double rise) const;
+  bool stepOverEnabled() const {return step_enabled_;}
+  /// step_over 표를 직접 넣는다 (configure 가 부른다, 테스트에서도 쓴다). 표가 잘못됐으면
+  /// std::invalid_argument — 켰는데 비었거나, 길이가 다르거나, 높이가 커지는 순서가 아닐 때.
+  void setStepOver(
+    bool enabled, double min_rise, const std::vector<double> & heights,
+    const std::vector<double> & energy_wh, const std::vector<double> & extra_time_s);
+
   /// 수평 비행 dist 미터.
   /// clearance: 바로 아래 지형 상단으로부터의 여유 높이 (= z - h).
   ///            activation_height 이하면 ground effect로 전력이 증가한다.
@@ -249,6 +273,13 @@ private:
   double rover_climb_max_h_ = 0.7;
   double rover_climb_wh_per_m_ = 2.0;
   double rover_climb_speed_factor_ = 0.4;
+
+  // 낮은 턱 밟고 지나가기 (step_over) — 기본은 꺼짐. 표는 높이가 커지는 순서다.
+  bool step_enabled_ = false;
+  double step_min_rise_ = 0.015;
+  std::vector<double> step_heights_;
+  std::vector<double> step_energy_wh_;
+  std::vector<double> step_extra_time_s_;
 
   // 비행 중 수직 이동 (energy_params.yaml 에 없는 값 — 벤치마크 가정에서 가져옴)
   double climb_wh_per_m_ = 2.0;

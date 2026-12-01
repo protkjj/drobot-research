@@ -1,0 +1,4 @@
+world,planner,energy,repeat,attempts,result,success,duration_s,distance_m,takeoffs,total_energy_wh,ground_energy_wh,flight_energy_wh,planner_time_s,flight_backend,air_time_s,flight_energy_sim_wh,json
+scn_tall,drone_only,estimated_v1,1,1,succeeded,True,61.79,18.877,1,13.241,0.0,13.241,0.436,gz_multicopter,46.6,6.53,scn_tall__drone_only__estimated_v1__r01_a1.json
+scn_tall,drone_only,estimated_v1,2,1,succeeded,True,61.89,18.871,1,13.237,0.0,13.237,0.433,gz_multicopter,46.58,6.526,scn_tall__drone_only__estimated_v1__r02_a1.json
+scn_tall,drone_only,estimated_v1,3,1,succeeded,True,61.75,18.87,1,13.276,0.0,13.276,0.422,gz_multicopter,46.62,6.533,scn_tall__drone_only__estimated_v1__r03_a1.json

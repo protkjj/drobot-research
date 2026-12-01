@@ -12,8 +12,10 @@
     /plan                 플래너가 낸 계획 경로 (nav_msgs/Path)
     /mode_switch_points   이·착륙 지점 (drobot_msgs/ModeSwitchPlan)  ← 우리 기여
     /mode_state           mode_manager 가 실제로 수행한 상태 (std_msgs/String)
-    /odom                 실제 주행 궤적 (nav_msgs/Odometry)
+    /odom                 실제 주행 궤적 (nav_msgs/Odometry) — 높이(z)까지. 물리 비행이면 뜬 높이가 남는다
     /cmd_vel              컨트롤러가 낸 속도 명령 (geometry_msgs/Twist)
+    /energy/air_power     시뮬 로터로 잰 비행 전력 (std_msgs/Float32) — 물리 비행일 때만 온다
+    mode_manager 의 backend 파라미터   비행을 어떻게 수행했나 (sim = 운동학 재생, gz_multicopter = 물리 비행)
 
 끝나면 trial_summary.csv 에 한 줄을 덧붙인다 (빌드 매니페스트의 C 완료 기준).
 
@@ -48,6 +50,7 @@ from std_msgs.msg import Float32, String
 from nav_msgs.msg import Odometry, Path
 from action_msgs.msg import GoalStatus
 from nav2_msgs.action import NavigateToPose
+from rcl_interfaces.srv import GetParameters
 
 # 같은 패키지. 설치 전 python3 로 직접 돌릴 때를 위해 경로를 보탠다.
 try:
@@ -93,7 +96,20 @@ GOALS = {
     "scn_tall":         (19.0, 3.0),
     "scn_detour":       (19.0, 2.0),
     "scn_mixed_wide":   (19.0, 5.0),
+    "scn_sill":         (19.0, 2.0),
+    "scn_curb":         (19.0, 2.0),
+    "scn_mixed_step":   (19.0, 2.0),
 }
+
+# Nav2 가 성공을 낸 뒤 로봇이 지상 모드로 돌아오기를 기다리는 상한 (s) — wait_until_grounded.
+# 물리 비행의 착륙점 위 정지 · 하강 · 로버 변신이 10 s 안팎이다.
+LANDING_WAIT_S = 60.0
+# mode_manager 의 /mode_state 중 '지상에 있고 전환 중이 아닌' 상태 (switch_tracker.py)
+GROUND_STATE = "GROUND"
+
+# 비행 전력 시계열을 남기는 간격 (s). energy_logger 는 20 Hz 로 낸다 — 적분은 전부 쓰고
+# 기록만 솎는다 (그림·로터가 돈 시간 계산용).
+AIR_SERIES_DT = 0.1
 
 LATCHED = QoSProfile(depth=1,
                      reliability=QoSReliabilityPolicy.RELIABLE,
@@ -118,7 +134,7 @@ class Recorder(Node):
 
         self.plan = []            # 플래너가 낸 마지막 계획
         self.plan_history = 0     # 재계획 횟수 — 몇 번 다시 짰는지
-        self.odom = []            # 실제 주행 궤적 [(t, x, y, yaw)]
+        self.odom = []            # 실제 주행 궤적 [(t, x, y, yaw, z)]
         self.switches = []        # 마지막으로 받은 '비어 있지 않은' 전환 계획
         self.n_plans = 0          # 받은 전환 계획 수
         self.n_plans_switch = 0   # 그중 전환점이 있던 것
@@ -127,6 +143,10 @@ class Recorder(Node):
         self.mode_now = None
         self.cmd = []             # 컨트롤러 명령 [(t, vx, wz)]
         self.t_goal = None        # 목표를 보낸 시각
+        # Nav2 가 결과를 낸 시각 (기록 시작 기준 s). 비행 중에 성공이 나면 기록은 착륙까지 이어지므로
+        # duration_s 와 다르다 — 그 차이가 '목표 위에 온 뒤 내려와 로버로 돌아오는 데 든 시간' 이다.
+        self.nav_result_s = None
+        self.grounded_at_end = None   # 끝날 때 지상 모드였나 (mode_manager 가 없었으면 None)
         self.planner_time = None  # 목표 -> 첫 계획까지 걸린 시간
         self.plan_msg = None
         self.t0 = time.time()
@@ -136,6 +156,10 @@ class Recorder(Node):
         self.air_seen = False
         self.plan_flight_wh = None    # 마지막 비어 있지 않은 계획의 total_flight_energy
         self._air_last = None
+        self.air_power = []           # [(t, W)] — AIR_SERIES_DT 간격 (t 는 다른 기록과 같은 벽시계)
+        # 비행을 어떻게 수행했나 — mode_manager 의 backend 값 (query_flight_backend 가 채운다).
+        # 운동학 재생(sim)과 물리 비행(gz_multicopter)의 기록을 나중에 섞지 않으려고 남긴다.
+        self.flight_backend = None
 
         self.create_subscription(Path, "/plan", self._on_plan, 10)
         self.create_subscription(Odometry, "/odom", self._on_odom, 20)
@@ -164,8 +188,9 @@ class Recorder(Node):
         q = msg.pose.pose.orientation
         yaw = math.atan2(2 * (q.w * q.z + q.x * q.y),
                          1 - 2 * (q.y ** 2 + q.z ** 2))
+        # z 는 끝에 붙인다 — 예전 기록(4 칸)을 읽는 쪽이 칸 번호로 읽으므로 그대로 돈다.
         self.odom.append((round(time.time() - self.t0, 3),
-                          round(p.x, 4), round(p.y, 4), round(yaw, 4)))
+                          round(p.x, 4), round(p.y, 4), round(yaw, 4), round(p.z, 4)))
 
     def _on_cmd(self, msg: Twist):
         """컨트롤러가 실제로 뭘 시켰는지 남긴다.
@@ -187,6 +212,9 @@ class Recorder(Node):
                 self.air_j += 0.5 * (p0 + p) * (t - t0)
         self._air_last = (t, p)
         self.air_seen = True
+        tw = round(time.time() - self.t0, 3)
+        if not self.air_power or tw - self.air_power[-1][0] >= AIR_SERIES_DT:
+            self.air_power.append((tw, round(p, 1)))
 
     def _on_mode(self, msg: String):
         """mode_manager 의 상태 전이를 기록한다.
@@ -226,6 +254,27 @@ class Recorder(Node):
         self.plan_flight_wh = float(msg.total_flight_energy)
 
     # ---- 실행 ----
+    def query_flight_backend(self, timeout: float = 3.0) -> str | None:
+        """mode_manager 가 실제로 쓰는 비행 백엔드를 물어 본다. 못 물으면 None.
+
+        인자로 받지 않고 묻는 이유: 백엔드는 mode_manager 를 띄운 쪽이 정한다 (sync.sh 의
+        DROBOT_FLIGHT_BACKEND, 또는 손으로 준 -p backend:=...). 여기서 따로 받으면 둘이
+        어긋나도 모른다. 떠 있는 노드에 묻는 것이 실제로 돈 값이다.
+        """
+        cli = self.create_client(GetParameters, "/mode_manager/get_parameters")
+        try:
+            if not cli.wait_for_service(timeout_sec=timeout):
+                return None
+            fut = cli.call_async(GetParameters.Request(names=["backend"]))
+            rclpy.spin_until_future_complete(self, fut, timeout_sec=timeout)
+            res = fut.result()
+            if res is None or not res.values:
+                return None
+            self.flight_backend = res.values[0].string_value or None
+            return self.flight_backend
+        finally:
+            self.destroy_client(cli)
+
     def send_goal(self) -> bool:
         self.get_logger().info("navigate_to_pose 액션 서버 대기 중...")
         if not self.ac.wait_for_server(timeout_sec=30.0):
@@ -259,6 +308,7 @@ class Recorder(Node):
                 # 실패한 실행을 성공으로 기록하면 결과 해석이 통째로 틀어진다.
                 st = res_fut.result().status
                 ok = st == GoalStatus.STATUS_SUCCEEDED
+                self.nav_result_s = round(time.time() - self.t0, 3)
                 self.result = {
                     GoalStatus.STATUS_SUCCEEDED: "succeeded",
                     GoalStatus.STATUS_ABORTED: "aborted",
@@ -266,19 +316,56 @@ class Recorder(Node):
                 }.get(st, f"status_{st}")
                 if ok:
                     self.get_logger().info("목표 도달")
+                    if not self.wait_until_grounded():
+                        # 목표 위에는 왔지만 내려오지 못했다 — 성공으로 적지 않는다
+                        self.result = "timeout"
+                        self.get_logger().error(
+                            f"목표 위에 왔지만 지상 모드로 돌아오지 못했다 (상태 {self.mode_now}) — timeout 으로 적는다")
                 else:
                     self.get_logger().error(f"목표 실패 — {self.result}")
+                if self.mode_now is not None:
+                    self.grounded_at_end = self.mode_now == GROUND_STATE
                 return True
         self.result = "timeout"
+        if self.mode_now is not None:
+            self.grounded_at_end = self.mode_now == GROUND_STATE
         self.get_logger().warn(f"{self.timeout}초 안에 도달하지 못했다 "
                                f"(그래도 기록한 궤적은 저장한다)")
         return True
+
+    def wait_until_grounded(self, limit: float = LANDING_WAIT_S) -> bool:
+        """Nav2 가 성공을 냈는데 아직 비행 구간 안이면, 지상 모드로 돌아올 때까지 기록을 잇는다.
+
+        물리 비행(backend gz_multicopter)에서는 로봇이 목표 위(수평 xy_goal_tolerance 0.30 m 안)에
+        오는 순간 Nav2 가 성공을 낸다 — 아직 떠 있는데도. 2026-11-30 scn_blocked · drone_only:
+        50.8 s 에 성공, 그때 높이 0.80 m, 상태 TAKING_OFF. 거기서 기록을 끝내면 착륙이 빠지고
+        (실행 에너지가 이 비행을 '확인되지 않은 이륙' 으로 읽어 0 으로 매겼다) 다음 실행이 떠 있는
+        로봇째로 시뮬을 끈다. 임무는 내려와서 로버로 돌아와야 끝난 것이다.
+
+        운동학 재생에서는 착륙점에 옮겨 놓는 순간이 곧 도착이라 이 구간이 로버 변신 3 s 쯤뿐이다.
+        지상으로 도착한 실행은 이미 GROUND 라 바로 돌아간다. mode_manager 가 없으면(상태를 받은 적이
+        없으면) 기다리지 않는다.
+        """
+        if self.mode_now in (None, GROUND_STATE):
+            return True
+        self.get_logger().info(
+            f"아직 {self.mode_now} — 내려와 지상 모드로 돌아올 때까지 기록을 잇는다 (최대 {limit:.0f} s)")
+        t_end = time.time() + limit
+        while rclpy.ok() and time.time() < t_end:
+            rclpy.spin_once(self, timeout_sec=0.1)
+            if self.mode_now == GROUND_STATE:
+                self.get_logger().info(
+                    f"지상 모드 복귀 — 목표 도달 뒤 {time.time() - self.t0 - self.nav_result_s:.1f} s")
+                return True
+        return False
 
     def dump(self, path: str):
         data = {
             "world": self.world,
             "energy_set": self.energy_set,
             "planner": self.planner,
+            # 비행 백엔드 — sim(운동학 재생) | gz_multicopter(물리 비행). mode_manager 가 없었으면 None
+            "flight_backend": self.flight_backend,
             "goal": list(self.goal_xy),
             "result": self.result,
             "n_replans": self.plan_history,
@@ -293,7 +380,12 @@ class Recorder(Node):
             "takeoff_plans": self.takeoff_plans,
             # 시뮬 로터로 잰 비행 에너지 (Wh). 토픽이 없었으면 None — 0 과 구분한다.
             "flight_energy_sim_wh": (round(self.air_j / 3600.0, 4) if self.air_seen else None),
+            # 그 전력의 시계열 [(t, W)] — 0.1 s 간격. 토픽이 없었으면 빈 목록
+            "air_power": self.air_power,
             "duration_s": round(time.time() - self.t0, 2),
+            # Nav2 가 결과를 낸 시각과, 끝날 때 지상 모드였는지 (wait_until_grounded)
+            "nav_result_s": self.nav_result_s,
+            "grounded_at_end": self.grounded_at_end,
             "planner_time_s": (round(self.planner_time, 3)
                                if self.planner_time is not None else None),
         }
@@ -318,6 +410,9 @@ class Recorder(Node):
                   f"{' -> '.join(m for _, m in self.mode_timeline)}")
         else:
             print("  실제 수행 — /mode_state 를 못 받음 (mode_manager 가 떠 있었나?)")
+        print(f"  비행 백엔드 {self.flight_backend}"
+              + (f" · 시뮬 로터 에너지 {data['flight_energy_sim_wh']} Wh "
+                 "(가상 로터 회전 속도로 잰 값 — 시뮬 기체의 것이다)" if self.air_seen else ""))
         print(f"  결과 {self.result}")
 
 
@@ -351,6 +446,11 @@ def main():
     t = time.time()
     while time.time() - t < 5.0:
         rclpy.spin_once(node, timeout_sec=0.1)
+
+    backend = node.query_flight_backend()
+    node.get_logger().info(
+        f"비행 백엔드: {backend}" if backend
+        else "비행 백엔드를 알 수 없다 (mode_manager 가 떠 있나?) — 기록에는 None 으로 남는다")
 
     ok = node.send_goal()
     node.dump(a.out)

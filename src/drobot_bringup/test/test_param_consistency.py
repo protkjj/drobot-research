@@ -316,3 +316,61 @@ def test_drone_only_lifts_the_flight_segment_limit_on_both_sides():
     assert spec['planner']['modal'] == 'drone_only'
     assert float(spec['planner']['max_flight_segment']) <= 0.0      # 0 이하 = 제한 없음
     assert float(spec['mode_manager']['max_flight_distance']) >= 100.0
+
+
+# ---------------------------------------------------------------------------
+# 전역 지도의 센서 끄기 (launch 인자 global_sensors:=false) — 2026-11-30
+# ---------------------------------------------------------------------------
+# launch 가 global_costmap 에서 false 로 덮어쓰는 키 (navigation.launch.py 의 sensor_rewrites)
+GLOBAL_SENSOR_KEYS = (
+    'obstacle_layer.enabled',
+    'elevation_layer.use_pointcloud',
+    'elevation_layer.use_laserscan',
+)
+LAUNCH_FILE = ROOT / 'src/drobot_bringup/launch/navigation.launch.py'
+
+
+@pytest.mark.parametrize('name', sorted(NAV2_FILES))
+def test_global_sensors_rewrite_keys_exist(name):
+    """
+    global_sensors:=false 가 끄는 키는 nav2 파일의 global_costmap 에 실제로 있어야 한다.
+
+    RewrittenYaml 은 없는 키를 조용히 지나간다. 키 이름이 바뀌면 센서를 끈 줄 알고 켠 채로
+    실험하게 된다. 기본값이 true 인지도 본다 — 기본 동작(센서를 넣는다)이 바뀌면 안 된다.
+    """
+    gc = _leaves(_load(NAV2_FILES[name])['global_costmap']['global_costmap']['ros__parameters'])
+    for key in GLOBAL_SENSOR_KEYS:
+        assert gc.get(key) is True, (
+            f'{NAV2_FILES[name].name}: global_costmap 의 {key} 가 없거나 true 가 아니다')
+
+
+def test_global_sensors_keys_match_launch():
+    """덮어쓰는 키가 launch 와 위 목록에서 같아야 한다 (한쪽만 고치는 것을 막는다)."""
+    import re
+    src = LAUNCH_FILE.read_text()
+    start = src.index('sensor_rewrites = {', src.index("if global_sensors == 'false':"))
+    block = src[start:src.index('}', start)]
+    assert "g = 'global_costmap.global_costmap.ros__parameters.'" in src
+    assert set(re.findall(r"g \+ '([a-z_.]+)': 'false'", block)) == set(GLOBAL_SENSOR_KEYS)
+
+
+@pytest.mark.parametrize('name', sorted(NAV2_FILES))
+def test_global_sensors_clearance_stays_below_switch_clearance(name):
+    """
+    global_sensors:=false 는 min_ground_clearance 를 몇 칸 늘린다 (launch 의 EXTRA_CLEARANCE_CELLS).
+
+    늘린 값이 이륙·착륙 여유를 넘으면 이착륙점이 밀려 비행 계획이 달라진다. 기본값을 바꾸거나
+    칸 수를 늘릴 때 여기서 걸리게 한다. 키가 없으면 launch 가 조용히 지나가므로 있는지도 본다.
+    """
+    import re
+    launch_src = LAUNCH_FILE.read_text()
+    m = re.search(r'^EXTRA_CLEARANCE_CELLS = (\d+)$', launch_src, re.M)
+    assert m, 'navigation.launch.py 에 EXTRA_CLEARANCE_CELLS 가 없다'
+    assert 'planner_server.ros__parameters.GridBased.min_ground_clearance' in launch_src
+    nav2 = _load(NAV2_FILES[name])
+    cell = float(nav2['global_costmap']['global_costmap']['ros__parameters']['resolution'])
+    grid = nav2['planner_server']['ros__parameters']['GridBased']
+    raised = float(grid['min_ground_clearance']) + int(m.group(1)) * cell
+    for key in ('min_takeoff_clearance', 'min_landing_clearance'):
+        assert raised <= float(grid[key]) + 1e-9, (
+            f'{NAV2_FILES[name].name}: 늘린 지상 여유 {raised:.2f} m 가 {key} 를 넘는다')
