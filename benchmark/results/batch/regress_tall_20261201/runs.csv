@@ -1,0 +1,7 @@
+world,planner,energy,repeat,attempts,result,success,duration_s,distance_m,takeoffs,total_energy_wh,ground_energy_wh,flight_energy_wh,planner_time_s,flight_backend,air_time_s,flight_energy_sim_wh,json
+scn_tall,shortest_hybrid,estimated_v1,1,1,succeeded,True,63.28,18.225,0,0.557,0.557,0.0,2.225,gz_multicopter,,0.0,scn_tall__shortest_hybrid__estimated_v1__r01_a1.json
+scn_tall,rover_only,estimated_v1,1,1,succeeded,True,61.8,18.288,0,0.559,0.559,0.0,0.752,gz_multicopter,,0.0,scn_tall__rover_only__estimated_v1__r01_a1.json
+scn_tall,shortest_hybrid,estimated_v1,2,1,succeeded,True,63.35,18.213,0,0.557,0.557,0.0,2.266,gz_multicopter,,0.0,scn_tall__shortest_hybrid__estimated_v1__r02_a1.json
+scn_tall,rover_only,estimated_v1,2,1,succeeded,True,62.06,18.276,0,0.559,0.559,0.0,0.755,gz_multicopter,,0.0,scn_tall__rover_only__estimated_v1__r02_a1.json
+scn_tall,shortest_hybrid,estimated_v1,3,1,succeeded,True,63.69,18.224,0,0.557,0.557,0.0,2.278,gz_multicopter,,0.0,scn_tall__shortest_hybrid__estimated_v1__r03_a1.json
+scn_tall,rover_only,estimated_v1,3,1,succeeded,True,62.81,18.282,0,0.559,0.559,0.0,0.731,gz_multicopter,,0.0,scn_tall__rover_only__estimated_v1__r03_a1.json

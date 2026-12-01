@@ -1,0 +1,3 @@
+world,planner,energy,n,started,succeeded,success_rate,failed_attempts,time_mean_s,time_std_s,energy_mean_wh,energy_std_wh
+scn_tall,shortest_hybrid,estimated_v1,3,3,3,1.0,0,63.44,0.22,0.557,0.0
+scn_tall,rover_only,estimated_v1,3,3,3,1.0,0,62.22,0.52,0.559,0.0
