@@ -40,7 +40,7 @@ def _step_room(height, desc):
 # 벽 상자와 시작 자세는 benchmark/world_collection/worlds.json 에 있다 (make_worlds_json.py 가 원본 SDF 에서 옮겨 적는다).
 # 고친 것: 좌표를 왼쪽 아래 모서리가 (0, 0) 이 되게 옮겼다. 형상은 원본과 같다. 둘레 벽도 상자 목록에 들어 있어
 #          wall=None 이다 (따로 만들지 않는다). 벽은 2.0 m 라 천장 2.5 m 에서는 날아 넘지 못한다.
-# 출발 · 목표: 원본의 시작 자세 가운데 가장 먼 쌍 (미로는 모서리 칸 → 맞은편 모서리 칸).
+# 출발 · 목표: 원본의 시작 자세 쌍 가운데 지상으로 가는 길이 가장 긴 쌍 (미로는 모서리 칸 → 맞은편 모서리 칸).
 _WC = json.loads((Path(__file__).resolve().parents[1] / 'world_collection' / 'worlds.json').read_text())
 _WC_SCENARIOS = {
     name: dict(size=tuple(w['size']), wall=None, start=tuple(w['start']), goal=tuple(w['goal']),
@@ -73,6 +73,13 @@ assert len(_SC4_SILLS) == 10 and all(abs((b[1] - b[0]) - 1.2) < 1e-9 for b in _S
 _SC4_BARRICADE_X = round((_SC4['start'][0] + _SC4['goal'][0]) / 2, 3)
 _SC4_BARRICADE = (round(_SC4_BARRICADE_X - _WC_WALL_T / 2, 3), round(_SC4_BARRICADE_X + _WC_WALL_T / 2, 3),
                   _WC_CORRIDOR[0], _WC_CORRIDOR[1], 0.5)
+
+# 나머지 맵의 변형 scn_wc_<월드>_blocked — worlds.json 의 variant (없는 맵은 만들지 않는다: SC4 는 위의 것, SC7 은 좁은 통로가 없다)
+_WC_VARIANTS = {
+    f'{name}_blocked': dict(_WC_SCENARIOS[name],
+                            boxes=_WC_SCENARIOS[name]['boxes'] + [tuple(w['variant']['sill']), tuple(w['variant']['barricade'])],
+                            desc=f"World Collection {w['world']} + 통로를 막은 0.5 m 바리케이드 + 그 뒤의 4 cm 문턱")
+    for name, w in _WC['worlds'].items() if w.get('variant')}
 
 SCENARIOS = {
     # 장애물 없음 — 기준선. 지상 방식은 모두 같아야 한다.
@@ -178,6 +185,9 @@ SCENARIOS = {
     **_WC_SCENARIOS,
     'scn_wc_sc4_blocked': dict(_SC4, boxes=list(_SC4['boxes']) + _SC4_SILLS + [_SC4_BARRICADE],
                                desc='World Collection SC4 + 모든 문에 4 cm 문턱 + 복도를 막은 0.5 m 바리케이드'),
+    # 나머지 맵의 변형 — 좁은 통로가 경로에 있는 맵마다 상자 둘 (worlds.json 의 variant, make_worlds_json.py 의 규칙):
+    # 경로 한가운데의 좁은 통로를 막은 0.5 m 바리케이드, 그 뒤(경로의 3/4 쯤)의 좁은 통로에 놓은 4 cm 문턱.
+    **_WC_VARIANTS,
 }
 
 # 본실험에 쓰는 여섯 맵 (2026-11-29). 순서가 표·그림의 순서다.
@@ -200,9 +210,11 @@ STEP_LADDER = ('scn_step_2cm', 'scn_step_3cm', 'scn_sill', 'scn_step_5cm', 'scn_
 
 # 공개 맵 (2026-12-01) — World Collection 의 월드 아홉 개를 원본 그대로 옮긴 것. 순서가 표 · 그림의 순서다.
 PUBLIC_SET = tuple(_WC_SCENARIOS)
-# 그 가운데 SC4 에 문턱 · 바리케이드를 규칙으로 더한 변형. 원본과 짝지어 본다 (PUBLIC_PAIR).
-PUBLIC_VARIANT_SET = ('scn_wc_sc4_blocked',)
+# 문턱 · 바리케이드를 더한 변형 — SC4 (문마다 문턱 + 복도 바리케이드) 와, 좁은 통로가 경로에 있는 나머지 맵 (상자 둘씩).
+# 원본과 짝지어 본다 (PUBLIC_PAIRS). 블록 들판 SC7a · SC7b 는 변형이 없다.
+PUBLIC_VARIANT_SET = ('scn_wc_sc4_blocked',) + tuple(_WC_VARIANTS)
 PUBLIC_PAIR = ('scn_wc_sc4', 'scn_wc_sc4_blocked')
+PUBLIC_PAIRS = tuple((v[:-len('_blocked')], v) for v in PUBLIC_VARIANT_SET)
 # 공개 맵은 오프라인 Python 모델에 넣지 않는다 — 둘레 벽이 그 모델의 것(두께 0.1 m 의 직사각형)과 다르고 변형에는 문턱이 있다.
 
 # 처음 만든 여섯 맵. scn_short_detour · scn_mixed 는 본실험에서 뺐다 — 최단거리 방식의 선택이

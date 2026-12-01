@@ -60,18 +60,25 @@ worlds:
   scn_step_3cm:       {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
   scn_step_5cm:       {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
   scn_step_6cm:       {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
-  # 공개 맵 — World Collection 의 월드 아홉 개(원본 그대로)와 SC4 의 변형 (2026-12-01).
-  # 출발 · 목표는 원본의 시작 자세 가운데 가장 먼 쌍, 미로는 모서리 칸 → 맞은편 모서리 칸 (benchmark/world_collection/worlds.json)
-  scn_wc_sc4:           {x: 2.1, y: 6.9, goal_x: 18.3, goal_y: 11.1}
-  scn_wc_sc8:           {x: 1.7, y: 2.2, goal_x: 28.7, goal_y: 19.0}
-  scn_wc_sc2a:          {x: 3.1, y: 3.1, goal_x: 29.6, goal_y: 12.1}
-  scn_wc_sc3:           {x: 3.2, y: 10.2, goal_x: 23.7, goal_y: 10.2}
-  scn_wc_maze_perfect:  {x: 1.35, y: 1.35, goal_x: 18.85, goal_y: 18.85}
-  scn_wc_maze_braid50:  {x: 1.35, y: 1.35, goal_x: 18.85, goal_y: 18.85}
-  scn_wc_sc7a:          {x: 2.2, y: 2.2, goal_x: 28.2, goal_y: 21.2}
-  scn_wc_sc7b:          {x: 2.2, y: 2.2, goal_x: 28.2, goal_y: 21.2}
-  scn_wc_rp2:           {x: 1.8, y: 5.9, goal_x: 53.8, goal_y: 7.9}
-  scn_wc_sc4_blocked:   {x: 2.1, y: 6.9, goal_x: 18.3, goal_y: 11.1}
+  # 공개 맵 — World Collection 의 월드 아홉 개(원본 그대로)와 그 변형 일곱 개 (2026-12-01).
+  # 출발 · 목표는 원본의 시작 자세 쌍 가운데 지상 경로가 가장 긴 쌍, 미로는 모서리 칸 → 맞은편 모서리 칸
+  # (benchmark/world_collection/worlds.json). 변형(_blocked)은 원본과 같은 출발 · 목표다.
+  scn_wc_sc4:                   {x: 2.1, y: 6.9, goal_x: 18.3, goal_y: 11.1}
+  scn_wc_sc8:                   {x: 1.7, y: 2.2, goal_x: 28.7, goal_y: 19.0}
+  scn_wc_sc2a:                  {x: 3.1, y: 3.1, goal_x: 29.6, goal_y: 12.1}
+  scn_wc_sc3:                   {x: 3.2, y: 10.2, goal_x: 21.2, goal_y: 18.2}
+  scn_wc_maze_perfect:          {x: 1.35, y: 1.35, goal_x: 18.85, goal_y: 18.85}
+  scn_wc_maze_braid50:          {x: 1.35, y: 1.35, goal_x: 18.85, goal_y: 18.85}
+  scn_wc_sc7a:                  {x: 2.2, y: 2.2, goal_x: 28.2, goal_y: 21.2}
+  scn_wc_sc7b:                  {x: 2.2, y: 2.2, goal_x: 28.2, goal_y: 21.2}
+  scn_wc_rp2:                   {x: 1.8, y: 5.9, goal_x: 43.8, goal_y: 29.9}
+  scn_wc_sc4_blocked:           {x: 2.1, y: 6.9, goal_x: 18.3, goal_y: 11.1}
+  scn_wc_sc8_blocked:           {x: 1.7, y: 2.2, goal_x: 28.7, goal_y: 19.0}
+  scn_wc_sc2a_blocked:          {x: 3.1, y: 3.1, goal_x: 29.6, goal_y: 12.1}
+  scn_wc_sc3_blocked:           {x: 3.2, y: 10.2, goal_x: 21.2, goal_y: 18.2}
+  scn_wc_maze_perfect_blocked:  {x: 1.35, y: 1.35, goal_x: 18.85, goal_y: 18.85}
+  scn_wc_maze_braid50_blocked:  {x: 1.35, y: 1.35, goal_x: 18.85, goal_y: 18.85}
+  scn_wc_rp2_blocked:           {x: 1.8, y: 5.9, goal_x: 43.8, goal_y: 29.9}
 
 # world 목록에 없는 맵은 이 좌표 사용
 default: {x: 0.0, y: 1.5}
