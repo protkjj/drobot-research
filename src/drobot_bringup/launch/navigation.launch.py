@@ -8,6 +8,7 @@ Gazebo + SLAM + Nav2 한번에 실행
   ros2 launch drobot_bringup navigation.launch.py world:=warehouse
   ros2 launch drobot_bringup navigation.launch.py world:=f1_circuit
 """
+import math
 import os
 import re
 import tempfile
@@ -44,6 +45,25 @@ def with_render_engine(world_file, engine):
 
 # global_sensors:=false 일 때 플래너의 min_ground_clearance 에 더하는 칸 수 (launch_setup 의 주석 참고)
 EXTRA_CLEARANCE_CELLS = 2
+# 전역 지도가 정답 높이맵 둘레에 남겨야 하는 여유 (m) — _global_size_for 참고
+PRIOR_MAP_MARGIN_M = 1.0
+
+
+def _global_size_for(prior_map, width, height, origin_x, origin_y):
+    """전역 지도(고정 크기)가 정답 높이맵을 덮게 하는 (가로, 세로) m. 이미 덮으면 받은 값 그대로.
+
+    nav2 파일의 전역 지도는 x [-2, 28], y [-2, 18] (30 x 20 m) 로 고정이다. 우리가 만든 맵은 모두 그 안에 넣었지만
+    공개 맵(World Collection)은 더 크다 — 덮지 못하면 벗어난 부분의 장애물이 전역 지도에 없어 계획이 벽을 지난다.
+    원점은 그대로 두고, 높이맵의 오른쪽 · 위쪽 끝에서 PRIOR_MAP_MARGIN_M 만큼 여유가 남게 가로 · 세로만 키운다
+    (줄이지는 않는다). 여유 1 m 는 지금 가장 큰 맵 scn_loop (27 x 17 m) 이 30 x 20 m 에 딱 들어가는 값이라
+    기존 맵에서는 아무것도 바뀌지 않는다. tools/planner_methods.sh 가 같은 규칙을 쓴다.
+    """
+    with open(prior_map) as f:
+        head = next(ln for ln in f if ln.strip() and not ln.startswith('#')).split()
+    nx, ny, res, ox, oy = int(head[0]), int(head[1]), float(head[2]), float(head[3]), float(head[4])
+    need_w = math.ceil(ox + nx * res - origin_x + PRIOR_MAP_MARGIN_M - 1e-9)
+    need_h = math.ceil(oy + ny * res - origin_y + PRIOR_MAP_MARGIN_M - 1e-9)
+    return max(int(width), need_w), max(int(height), need_h)
 
 
 def _planner_methods(bringup_pkg):
@@ -339,12 +359,39 @@ def launch_setup(context):
               "(obstacle_layer 끔, elevation_layer 의 카메라·LiDAR 입력 끔) · "
               f"min_ground_clearance {old_clearance:g} -> {sensor_rewrites[clearance_key]}")
 
+    # ========== 전역 지도 크기 · 계획 제한 시간 (큰 맵) ==========
+    # 전역 지도는 nav2 파일에 30 x 20 m 로 고정돼 있다. 정답 높이맵이 그보다 크면 (공개 맵) 그것을 덮게 키운다.
+    # 기존 맵은 모두 들어가므로 바뀌지 않는다 (_global_size_for).
+    size_rewrites = {}
+    if prior_map:
+        import yaml
+        with open(nav2_params) as f:
+            gp = (yaml.safe_load(f).get('global_costmap', {}).get('global_costmap', {}).get('ros__parameters', {}))
+        if all(k in gp for k in ('width', 'height', 'origin_x', 'origin_y')) and not gp.get('rolling_window', False):
+            gw, gh = _global_size_for(prior_map, gp['width'], gp['height'],
+                                      float(gp['origin_x']), float(gp['origin_y']))
+            if (gw, gh) != (int(gp['width']), int(gp['height'])):
+                g = 'global_costmap.global_costmap.ros__parameters.'
+                size_rewrites = {g + 'width': str(gw), g + 'height': str(gh)}
+                print(f"[INFO] 전역 지도 {gp['width']} x {gp['height']} -> {gw} x {gh} m "
+                      f"(정답 높이맵 {os.path.basename(prior_map)} 을 덮게)")
+    # planner_timeout:=<초> — 하이브리드 플래너가 계획 한 번에 쓸 수 있는 시간. 비우면 nav2 파일의 값(2 s).
+    # 큰 공개 맵(SC8 · RP2)은 첫 계획이 2 s 를 넘어 그 값으로는 길을 내지 못한다.
+    planner_timeout = context.launch_configurations.get('planner_timeout', '')
+    if planner_timeout:
+        if planner not in methods:
+            raise RuntimeError(f"planner_timeout 은 하이브리드 플래너 방식에서만 쓴다 (planner:={planner}).")
+        if float(planner_timeout) <= 0.0:
+            raise RuntimeError(f"planner_timeout:={planner_timeout} — 0 보다 커야 한다.")
+        size_rewrites['planner_server.ros__parameters.GridBased.timeout'] = str(float(planner_timeout))
+        print(f"[INFO] planner_timeout -> {float(planner_timeout):g} s")
+
     # RewrittenYaml 은 '이미 있는 키'만 치환한다. params 파일의 두 elevation_layer
     # 블록에 prior_map: "" 가 들어 있어야 여기서 채워진다.
     nav2_params = RewrittenYaml(
         source_file=nav2_params,
         root_key='',
-        param_rewrites={'prior_map': prior_map, **planner_rewrites, **sensor_rewrites},
+        param_rewrites={'prior_map': prior_map, **planner_rewrites, **sensor_rewrites, **size_rewrites},
         convert_types=True,
     )
     bt_xml = os.path.join(bringup_pkg, 'config', 'navigation', 'navigate_with_replanning.xml')
@@ -715,6 +762,14 @@ def generate_launch_description():
                 'elevation_layer 의 센서 입력을 끈다. 센서는 지역 지도에만 쓴다. '
                 '계획의 벽 여유(min_ground_clearance)는 두 칸 늘린다. '
                 'use_prior_map:=true 와 그 월드의 .heightmap 이 있어야 한다.'
+            ),
+        ),
+        DeclareLaunchArgument(
+            'planner_timeout',
+            default_value='',
+            description=(
+                '하이브리드 플래너가 계획 한 번에 쓸 수 있는 시간 (s). 비우면 nav2 파일의 값(2 s). '
+                '큰 공개 맵(scn_wc_sc8 · scn_wc_rp2)은 첫 계획이 2 s 를 넘는다.'
             ),
         ),
         DeclareLaunchArgument(

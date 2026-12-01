@@ -459,7 +459,7 @@ grep -E "ElevationHeightLayer|비행 고도|prior_map 적용|레이어가 없다
 **시뮬 모델(URDF)과 footprint 는 두 세트 모두 v0 형상이다** — v1 URDF 는 아직 없다.
 `default`·`derived` 세트의 값은 근거 없는 자리값이다.
 
-상황별 맵은 `scn_*` 열다섯 개다. 정의는 `benchmark/four_planner_lab/scenario_defs.py` 한 곳에 있고, 월드는 거기서 만든다.
+상황별 맵은 `scn_*` 스물다섯 개다. 정의는 `benchmark/four_planner_lab/scenario_defs.py` 한 곳에 있고, 월드는 거기서 만든다.
 
 - 본실험 여섯 맵 (`MAIN_SET`): `scn_open` · `scn_detour` · `scn_blocked` · `scn_mixed_wide` · `scn_loop` · `scn_tall`
 - 본실험에서 뺀 두 맵: `scn_short_detour` · `scn_mixed` — 우회가 0.5 m 쯤 길 뿐이라 최단거리 방식의 선택이
@@ -469,6 +469,8 @@ grep -E "ElevationHeightLayer|비행 고도|prior_map 적용|레이어가 없다
   돌고 · 밟고 · 난다). 3-H.
 - 턱 높이 사다리 (`STEP_HEIGHT_SET`, 2026-12-01): `scn_step_2cm` · `scn_step_3cm` · `scn_step_5cm` · `scn_step_6cm` —
   턱 두 맵과 같은 자리에서 높이만 다르다. 여섯을 높이 순서로 늘어놓은 것이 `STEP_LADDER` 다. 3-H.
+- 공개 맵 (`PUBLIC_SET` · `PUBLIC_VARIANT_SET`, 2026-12-01): `scn_wc_*` 열 개 — World Collection 의 월드 아홉 개를 원본 그대로
+  옮긴 것과, 그 가운데 `SC4` 에 문턱 · 바리케이드를 규칙으로 더한 `scn_wc_sc4_blocked`. 3-I.
   `scn_detour` 와 같은 방에서 장애물만 바꿨다 (3-H).
 
 ```bash
@@ -847,6 +849,35 @@ WORLDS="scn_step_2cm scn_step_3cm scn_sill scn_step_5cm scn_step_6cm scn_curb" t
 - 시뮬 로봇은 Nav2 없이 곧장 몰면 7 cm 까지 넘는다. 6 cm 를 돌아가는 것은 넘지 못해서가 아니라 한계를 2 cm 낮게 잡았기 때문이다.
 - 5 cm 는 한계와 같아 계획은 밟고 지나가지만, Gazebo 에서는 카메라가 잰 높이가 한계에 걸쳐 턱 앞에서 한 번 설 수 있다 (5 절 표).
 
+**Gazebo 확인 12 회** (2026-12-01 14:02 ~ 14:22, 코드 `c5851ea`, 새 네 맵 × 지상을 쓰는 세 방식 × 1 회, 3-G 의 설정)
+
+| 턱 높이 | 지상 세 방식의 실행 | 턱을 낀 구간 (x 9.0 → 11.5 m) | 평지보다 | 멈춤 |
+|---|---|---|---|---|
+| 2 cm | 52.5~57.4 s · 0.543 Wh · 17.74 m | 6.51~6.54 s | +0.12 s | 없음 |
+| 3 cm | 53.0~56.8 s · 0.544 Wh · 17.74 m | 6.52~6.61 s | +0.16 s | 없음 |
+| 4 cm (`scn_sill`, 배치 30 회) | 53.7~55.2 s · 0.546 Wh · 17.74 m | 6.57~6.69 s | +0.24 s | 없음 |
+| 5 cm (한계) | 90.9~93.2 s · 0.570 Wh · 18.5 m | 41.5~42.8 s | +35.6 s | 세 번 모두 턱 앞에서 24~27 s 섰다 |
+| 6 cm | 제안 67.8 s · 로버 only 66.2 s (22.9 m 우회, 0.701 Wh) · 최단거리 74.6 s (비행 1 회, 3.885 Wh) | 밟지 않는다 | — | 없음 |
+| 10 cm (`scn_curb`, 배치 30 회) | 제안 67.5 s · 로버 only 66.1 s (22.95 m 우회, 0.701 Wh) · 최단거리 74.6 s (3.884 Wh) | 밟지 않는다 | — | 없음 |
+
+평지 기준은 본실험의 `scn_open` 30 회다 (같은 구간 6.40 s). 새 네 맵의 값은 방식마다 한 번씩 잰 것이다.
+
+- **2 · 3 · 4 cm 는 멈춤 없이 넘고, 높을수록 조금 더 걸린다** (+0.12 → +0.16 → +0.24 s). 몸체 중심은 턱 높이만큼 올라갔다 (1.9 · 2.9 · 3.9 cm).
+- **5 cm 는 계획대로 넘지 못하고 턱 앞에서 선다.** 세 번 모두 몸체 중심 x 9.57 m (턱 0.1 m 앞)에서 멈췄다가 진전 실패 1 회 ·
+  뒤로 물러나기 1 회 · 지역 지도 지우기 1 회 뒤에 넘었다. 원인은 5 절 표에 적어 둔 것과 같다 — 카메라가 잰 턱 높이가 한계에 걸쳐
+  지역 지도에서 막혔다 풀린다. 한계와 같은 높이는 계획(정답 높이맵)에서는 넘는 턱이고 실행(센서)에서는 넘다 말다 하는 턱이다.
+  실행에서 믿을 수 있는 높이는 4 cm 까지다. 에너지 0.570 Wh 는 서 있는 동안 제자리에서 흔들린 0.76 m 가 주행 거리로 잡힌 값이다.
+- **6 cm 는 10 cm 와 같은 실행이다.** 제안 방식과 로버 only 는 22.9 m 를 돌았고 턱에서 0.42~0.43 m 떨어져 지났다.
+- **표(`step_over`)의 추가 시간과 견주면** 4 cm 는 맞고 (표 0.23 s) 2 cm 는 작게 잡혀 있다 (표 0.03 s — Nav2 없이 곧장 몬 값, 여기서는 0.12 s).
+  3 cm 는 표의 직선 보간 0.13 s 에 0.16 s 다. 표는 10 회 배치를 돌린 뒤 한 번에 고친다 (지금 고치지 않았다).
+- 기울기 차단은 넘을 때마다 한 번이다: 2 cm 1.52~1.59 s · 3 cm 1.65~1.68 s · 5 cm 1.79~1.87 s (4 cm 는 1.71~1.80 s).
+- 기록: `benchmark/results/batch/step_ladder_check_20261201` (실험 머신). 구간 시간 · 멈춤 · 차단은 `benchmark/four_planner_lab/step_checks.py` 가 센다:
+
+```bash
+python3 benchmark/four_planner_lab/step_checks.py benchmark/results/batch/step_ladder_check_20261201 \
+    --flat benchmark/results/batch/main_20261130
+```
+
 **한계**
 
 - 깊이가 축간 거리보다 긴 단(깊이 1 m)은 2 cm 에서는 멈춤 없이 지났고 4 cm 에서는 단 위에서 26 s 섰다 (5 절 표).
@@ -854,6 +885,72 @@ WORLDS="scn_step_2cm scn_step_3cm scn_sill scn_step_5cm scn_step_6cm scn_curb" t
 - 턱을 비스듬히 넘는 경우는 시험하지 않았다. 턱 두 맵은 턱과 직각으로 넘거나 돌아가고, `scn_mixed_step` 은 통로를 돌면서
   직각에서 2~7° 어긋난 방향으로 넘는다.
 - 오프라인 Python 모델(`scenarios.py`)에는 단차 규칙이 없어 턱이 든 맵(`STEP_SET` · `MIXED_STEP_SET` · `STEP_HEIGHT_SET`)을 계산하지 않는다.
+
+---
+
+## 3-I. 공개 맵 — World Collection (2026-12-01)
+
+우리가 만든 맵은 방식 사이의 차이가 드러나게 설계한 것이다. 남이 만든 맵에서도 같은 판단을 하는지 보려고 공개 월드 모음
+World Collection (Mert Güler, Apache-2.0, 커밋 `b9702a9`) 을 가져왔다. 출처 · 허가 · 고른 규칙 · 플래너만 돌린 35 경로의 결과는
+`benchmark/world_collection/README.md` 에 있다. 여기는 Gazebo 로 돌리는 맵과 돌리는 법이다.
+
+**맵 열 개** (`scenario_defs.PUBLIC_SET` 아홉 + `PUBLIC_VARIANT_SET` 하나)
+
+벽 상자와 시작 자세는 `benchmark/world_collection/worlds.json` 에서 읽는다 (원본 SDF 에서 옮겨 적은 것 — 좌표만 왼쪽 아래 모서리가
+(0, 0) 이 되게 옮겼고 형상은 같다). 월드와 높이맵은 다른 `scn_*` 맵과 같은 도구로 만든다. 벽은 2 m 이상이라 날아 넘지 못한다
+(넘을 수 있는 높이 1.55 m). `SC7` 의 블록(1.2 m)과 `RP2` 의 낮은 선반(1.2 · 1.5 m)만 넘을 수 있는 높이다.
+출발 · 목표는 원본이 준 시작 자세 가운데 가장 먼 쌍이고, 미로는 시작 자세가 하나뿐이라 모서리 칸에서 맞은편 모서리 칸으로 정했다.
+
+| 맵 | 원본 | 크기 | 출발 → 목표 | 제안 방식 (플래너만) | 최단거리 | 드론 only | 첫 계획 |
+|---|---|---|---|---|---|---|---|
+| `scn_wc_sc4` | SC4 office strip — 복도와 방 열 개 | 26.2 × 13.8 m | S1 → S3 | 19.6 m · 0.60 Wh · 65 s | 0.58 Wh | 13.42 Wh | 0.3 s |
+| `scn_wc_sc8` | SC8 zigzag — 접힌 긴 복도 | 30.4 × 21.2 m | S1 → S3 | 128.3 m · 3.92 Wh · 428 s | 3.75 Wh | 72.26 Wh | 2.0~3.9 s |
+| `scn_wc_sc2a` | SC2a narrow passage — 1.2 m 통로 | 37.2 × 16.2 m | S2 → S3 | 28.5 m · 0.87 Wh · 95 s | 0.87 Wh | 18.75 Wh | 0.6 s |
+| `scn_wc_sc3` | SC3 dead-end comb — 막다른 가지 여덟 | 40.4 × 20.4 m | S1 → S2 | 20.5 m · 0.63 Wh · 68 s | 0.63 Wh | 14.29 Wh | 0.1 s |
+| `scn_wc_maze_perfect` | F1 maze s08 perfect (kr) | 20.2 × 20.2 m | 모서리 → 모서리 | 31.9 m · 0.98 Wh · 106 s | 0.86 Wh | 18.65 Wh | 0.7 s |
+| `scn_wc_maze_braid50` | F1 maze s08 braid 50 % (kr) | 20.2 × 20.2 m | 모서리 → 모서리 | 30.1 m · 0.92 Wh · 100 s | 0.88 Wh | 18.92 Wh | 0.4 s |
+| `scn_wc_sc7a` | SC7a clutter field — 1.2 m 블록 45 개 | 30.4 × 30.4 m | S2 → S3 | 34.4 m · 1.05 Wh · 115 s | 1.01 Wh | 21.35 Wh | 0.5~1.3 s |
+| `scn_wc_sc7b` | SC7b clutter field — 1.2 m 블록 90 개 | 30.4 × 30.4 m | S2 → S3 | 34.4 m · 1.05 Wh · 115 s | 1.02 Wh | 21.00 Wh | 0.7~1.2 s |
+| `scn_wc_rp2` | RP2 industrial warehouse — 선반 1.2~4 m | 56.6 × 37.2 m | S1 → S3 | 52.2 m · 1.59 Wh · 174 s | 1.59 Wh | 32.27 Wh | 1.0~2.0 s |
+| `scn_wc_sc4_blocked` | SC4 + 문턱 열 개 + 바리케이드 | 26.2 × 13.8 m | S1 → S3 | 18.5 m + 비행 1 회 · 3.79 Wh · 73 s (문턱 1 회) | 3.77 Wh | 13.43 Wh | 0.3~0.6 s |
+
+값은 플래너만 돌린 계획값이다 (세트 `estimated_v1`, 한 번에 하나씩 돌린 계획 시간).
+
+- **원본 아홉 맵에서는 제안 방식과 로버 only 의 계획이 완전히 같다** (비행 0 회). 최단거리도 날지 않고 벽에 붙어 0~12 % 짧게 간다.
+  드론 only 만 18~23 배를 쓴다. 우회가 손익분기(약 60 m)보다 짧고 벽은 넘을 수 없으니 날 이유가 없다 —
+  이 맵들이 보이는 것은 '공개 맵에서 쓸데없이 날지 않는다' 는 것이다.
+- **변형 `scn_wc_sc4_blocked`** 에는 규칙 둘만 더했다: 문 열 개 모두에 4 cm 문턱, 복도를 막은 0.5 m 바리케이드 (출발과 목표 방 문의 중간 x 10.2 m).
+  로버 only 는 길이 없고, 제안 방식은 바리케이드만 날아 넘은 뒤 목표 방의 문턱을 밟고 들어간다. 최단거리도 같은 방법이다 (경로만 0.5 m 짧다) —
+  이 층에는 돌아갈 길이 없어 '우회냐 비행이냐' 를 가르는 장면이 없다.
+
+**launch 가 큰 맵에서 하는 일 둘**
+
+- **전역 지도를 키운다.** nav2 파일의 전역 지도는 30 × 20 m (원점 (-2, -2)) 로 고정이다. 정답 높이맵이 그것을 1 m 여유로 덮지 못하면
+  덮게 키운다 — `[INFO] 전역 지도 30 x 20 -> 34 x 25 m (…)` 가 찍힌다. 우리가 만든 맵은 모두 들어가므로 바뀌지 않는다
+  (`test_param_consistency.py` 가 맵마다 본다). `tools/planner_methods.sh` 도 같은 규칙이다.
+- **`planner_timeout:=<초>`** — 계획 한 번에 쓸 수 있는 시간. 안 주면 nav2 파일의 2 s. `scn_wc_sc8` 은 첫 계획이 2.0~3.9 s,
+  `scn_wc_rp2` 의 드론 only 는 2.0 s 라 2 s 로는 길을 내지 못한다. 공개 맵은 8 s 로 돌린다.
+
+```bash
+# 하나 돌려 보기
+DROBOT_ENERGY=estimated_v1 DROBOT_FLIGHT_BACKEND=gz_multicopter \
+  DROBOT_LAUNCH_ARGS="use_prior_map:=true slam:=false global_sensors:=false planner_timeout:=8.0" ./sync.sh run scn_wc_sc4_blocked
+
+# 플래너만 (컨테이너 안, 시뮬이 꺼져 있을 때)
+WORLDS="scn_wc_sc4 scn_wc_sc4_blocked scn_wc_sc8 scn_wc_sc2a scn_wc_sc3 scn_wc_maze_perfect scn_wc_maze_braid50 scn_wc_sc7a scn_wc_sc7b scn_wc_rp2" \
+  TIMEOUT=10 tools/planner_methods.sh
+```
+
+`scn_wc_sc8` 은 지상 경로가 128 m 라 한 번에 7 분쯤 걸린다 — 배치에는 `--run-timeout 700` 을 준다.
+
+**Gazebo 확인** — 이 맵들을 Gazebo 로 돌린 결과는 아직 없다 (플래너만 돌렸다). 확인 실행을 하면 여기에 적는다.
+
+**한계**
+
+- 원본 아홉 맵은 방식 사이의 차이를 만들지 않는다. 차이를 보는 맵은 3-D · 3-H 의 우리 맵이다.
+- 벽을 넘을 수 있다고 가정한 계산(천장 3.5 m)은 플래너만 돌린 것이고 Gazebo 에서 그 높이로 날아 본 적은 없다 (`README.md`).
+- 미로 두 개와 `RP2` 는 규칙 없이 고른 것이고, 미로의 출발 · 목표는 우리가 정했다.
+- 시뮬 로봇은 v0 형상이다. 1.2 m 문과 통로를 지나는 것은 v0 의 폭(0.39 m)으로 본 것이다.
 
 ---
 

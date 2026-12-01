@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from scenario_defs import SCENARIOS, wall_boxes  # noqa: E402
+from scenario_defs import SCENARIOS, walls_of  # noqa: E402
 
 WORLD_DIR = Path(__file__).resolve().parents[2] / 'src/drobot_description/worlds'
 
@@ -115,7 +115,7 @@ def _box(name, b, rgb):
 def render(name: str) -> str:
     s = SCENARIOS[name]
     out = [HEAD.format(name=name, desc=s['desc'])]
-    for i, b in enumerate(wall_boxes(s['size'])):
+    for i, b in enumerate(walls_of(s)):
         out.append(_box(f'wall_{i}', b, '0.5 0.5 0.8'))
     for i, b in enumerate(s['boxes']):
         out.append(_box(f'obstacle_{i}', b, '0.5 0.5 0.8' if b[4] >= 2.0 else '0.85 0.55 0.2'))
