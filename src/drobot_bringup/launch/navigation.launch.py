@@ -385,6 +385,20 @@ def launch_setup(context):
             raise RuntimeError(f"planner_timeout:={planner_timeout} — 0 보다 커야 한다.")
         size_rewrites['planner_server.ros__parameters.GridBased.timeout'] = str(float(planner_timeout))
         print(f"[INFO] planner_timeout -> {float(planner_timeout):g} s")
+    # controller_lookahead:=<m> — 컨트롤러(DWB)가 한 번에 보는 경로의 길이. 비우면 nav2 파일의 값(2.0 m, DWB 기본값).
+    # DWB 는 로봇에서 이 거리 안의 경로 끝을 지역 목표로 삼고, 그 점까지의 격자 거리(GoalDist)가 줄어드는 쪽으로 간다.
+    # 경로가 얇은 벽 끝을 U 자로 돌면 2 m 앞의 경로 끝이 벽 건너편(옆 · 뒤)에 놓여, 경로를 따라 나아갈수록 그 거리가 늘어난다 —
+    # 서 있는 것이 가장 낮은 점수가 되어 제자리에 선다 (2026-12-01, scn_wc_maze_perfect: 68 s 에 서서 705 s 시간 초과).
+    # 1.0 m 로 줄이면 지역 목표가 늘 경로의 바로 앞쪽에 있다.
+    controller_lookahead = context.launch_configurations.get('controller_lookahead', '')
+    if controller_lookahead:
+        if planner not in methods:
+            raise RuntimeError(f"controller_lookahead 는 하이브리드 플래너 방식에서만 쓴다 (planner:={planner}).")
+        if float(controller_lookahead) <= 0.0:
+            raise RuntimeError(f"controller_lookahead:={controller_lookahead} — 0 보다 커야 한다.")
+        size_rewrites['controller_server.ros__parameters.FollowPath.forward_prune_distance'] = str(
+            float(controller_lookahead))
+        print(f"[INFO] controller_lookahead -> {float(controller_lookahead):g} m")
 
     # RewrittenYaml 은 '이미 있는 키'만 치환한다. params 파일의 두 elevation_layer
     # 블록에 prior_map: "" 가 들어 있어야 여기서 채워진다.
@@ -770,6 +784,14 @@ def generate_launch_description():
             description=(
                 '하이브리드 플래너가 계획 한 번에 쓸 수 있는 시간 (s). 비우면 nav2 파일의 값(2 s). '
                 '큰 공개 맵(scn_wc_sc8 · scn_wc_rp2)은 첫 계획이 2 s 를 넘는다.'
+            ),
+        ),
+        DeclareLaunchArgument(
+            'controller_lookahead',
+            default_value='',
+            description=(
+                '컨트롤러(DWB)가 한 번에 보는 경로의 길이 (m). 비우면 nav2 파일의 값(2.0 m). '
+                '벽 끝을 U 자로 도는 공개 맵에서는 1.0 을 준다 — 2.0 이면 그 자리에 선다.'
             ),
         ),
         DeclareLaunchArgument(
