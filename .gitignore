@@ -35,3 +35,5 @@ dumps/
 
 # 반복 실행(tools/run_batch.py)의 시도별 로그 — 크고, 돌린 쪽의 경로가 들어 있다
 benchmark/results/batch/*/logs/
+# 배치가 끝난 뒤 그리는 3D 재생 그림 · 영상 (render_batch_3d.py) — 크다. 실행 기록이 있는 머신에서 다시 만들 수 있다
+benchmark/results/batch/*/render3d/
