@@ -472,6 +472,20 @@ def launch_setup(context):
         parameters=[ekf_params, {'use_sim_time': True}],
     )
 
+    # ========== costmap 용 LiDAR (scan_range_bias) ==========
+    # 하이브리드 nav2 파일의 obstacle_layer · elevation_layer 는 /scan_costmap 을 읽는다.
+    # 시뮬 LiDAR 는 거리를 0.01 m 로 반올림해, 칸 경계에 놓인 면의 점 절반이 바닥 쪽 칸에 찍혔다
+    # (벽이 한 칸 두꺼워짐 — drobot_costmap_2_5d/scan_range_bias.hpp). 거리를 +1 cm 밀어 낸다.
+    # 원본 /scan 은 SLAM 과 smac2d 기준선이 그대로 쓴다.
+    scan_bias = Node(
+        package='drobot_costmap_2_5d',
+        executable='scan_range_bias',
+        name='scan_range_bias',
+        output='screen',
+        parameters=[{'use_sim_time': True, 'bias': 0.01,
+                     'in_topic': '/scan', 'out_topic': '/scan_costmap'}],
+    )
+
     # ========== SLAM ==========
     # slam:=false — map->odom 을 항등으로 고정한다 (시뮬 전용). 2026-11-26
     #   시뮬의 /odom 은 OdometryPublisher 가 낸 Gazebo 실제 위치라 map = world 다.
@@ -616,7 +630,7 @@ def launch_setup(context):
         # EKF 도 여기 넣는다 — 브리지의 /odom 이 있어야 의미가 있고,
         # 그 전에 띄우면 Gazebo 초기화 때 CPU 만 뺏는다.
         TimerAction(period=startup_delay,
-                    actions=[spawn_robot, ros_gz_bridge, ekf_node,
+                    actions=[spawn_robot, ros_gz_bridge, ekf_node, scan_bias,
                              start_goal_markers]),
         unpause,
         rviz2,

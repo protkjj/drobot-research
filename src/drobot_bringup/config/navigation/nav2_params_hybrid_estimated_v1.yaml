@@ -236,7 +236,7 @@ local_costmap:
         max_obstacle_height: 2.0
         observation_sources: scan
         scan:
-          topic: /scan
+          topic: /scan_costmap   # scan_range_bias 가 거리를 +1 cm 민 것 — 칸 경계 면이 바닥 칸에 안 찍히게 (2026-12-01)
           max_obstacle_height: 2.0
           clearing: true
           marking: true
@@ -353,7 +353,7 @@ local_costmap:
         use_laserscan: true
         depth_topic: "/camera/depth/points"
         camera_vertical_fov: 46.8      # 도 — gz rgbd 640x480, hfov 60° (gazebo.xacro). 0 이면 시야 끝 기록 끔
-        scan_topic: "/scan"
+        scan_topic: "/scan_costmap"   # scan_range_bias (위 obstacle_layer 와 같은 이유)
         min_obstacle_height: -0.5
         max_obstacle_height: 3.0
         max_sensor_range: 4.0
@@ -453,7 +453,7 @@ global_costmap:
         enabled: true
         observation_sources: scan
         scan:
-          topic: /scan
+          topic: /scan_costmap   # scan_range_bias 가 거리를 +1 cm 민 것 — 칸 경계 면이 바닥 칸에 안 찍히게 (2026-12-01)
           max_obstacle_height: 2.0
           clearing: true
           marking: true
@@ -556,7 +556,7 @@ global_costmap:
         use_laserscan: true
         depth_topic: "/camera/depth/points"
         camera_vertical_fov: 46.8      # 도 — gz rgbd 640x480, hfov 60° (gazebo.xacro). 0 이면 시야 끝 기록 끔
-        scan_topic: "/scan"
+        scan_topic: "/scan_costmap"   # scan_range_bias (위 obstacle_layer 와 같은 이유)
         min_obstacle_height: -0.5
         max_obstacle_height: 3.0
         max_sensor_range: 4.0
