@@ -3,9 +3,10 @@
 <package format="3">
   <name>drobot_costmap_2_5d</name>
   <version>0.1.0</version>
-  <description>RGB-D + LiDAR 융합 2.5D elevation costmap Nav2 레이어 플러그인</description>
-  <maintainer email="dongukleokim@gmail.com">leo11dk</maintainer>
+  <description>Nav2 costmap layer plugins that build a 2.5D elevation map from an RGB-D point cloud and LiDAR and classify terrain for drive-and-fly planning</description>
+  <maintainer email="protkjj@users.noreply.github.com">kj</maintainer>
   <license>MIT</license>
+  <author>leo11dk</author>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 

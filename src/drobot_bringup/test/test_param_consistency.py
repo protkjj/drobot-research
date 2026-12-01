@@ -64,6 +64,8 @@ PLANNER_VARIANTS = ROOT / 'src/drobot_bringup/config/planner_variants.yaml'
 PLANNER_FILE = ROOT / 'src/drobot_hybrid_planner/config/hybrid_astar_params.yaml'
 PLANNER_SOURCE = ROOT / 'src/drobot_hybrid_planner/src/hybrid_astar_planner.cpp'
 ELEVATION_SOURCE = ROOT / 'src/drobot_costmap_2_5d/src/elevation_layer.cpp'
+PLANNER_README = ROOT / 'src/drobot_hybrid_planner/README.md'
+ELEVATION_README = ROOT / 'src/drobot_costmap_2_5d/README.md'
 
 COSTMAPS = ('local_costmap', 'global_costmap')
 
@@ -172,13 +174,64 @@ def test_elevation_block_matches_package_config(name, costmap):
                      'ALLOWED_ELEVATION_OVERRIDES 에 이유와 함께 넣을 것:\n' + '\n'.join(bad))
 
 
+def _elevation_keys_in_code() -> set:
+    """ElevationLayer 가 읽는 파라미터 이름 — onInitialize() 의 getParam(node, p + "이름", ...)."""
+    return set(re.findall(r'getParam\(\s*node,\s*p \+ "([a-z_.]+)"', ELEVATION_SOURCE.read_text()))
+
+
+def _readme_table(path: Path, tag: str) -> list:
+    """README 의 <!-- tag --> 와 <!-- /tag --> 사이 표의 줄들 (머리 두 줄은 뺀다). 줄마다 칸의 목록."""
+    m = re.search(rf'<!-- {tag} -->\n(.*?)<!-- /{tag} -->', path.read_text(), re.S)
+    assert m, f'{path.name} 에 <!-- {tag} --> 블록이 없다'
+    rows = [[c.strip() for c in line.split('|')[1:-1]]
+            for line in m.group(1).splitlines() if line.startswith('|')]
+    return rows[2:]
+
+
+def _readme_names(path: Path, tag: str) -> set:
+    """그 표의 첫 칸에 `이름` 으로 적힌 파라미터들 (한 칸에 여럿 적을 수 있다)."""
+    names = set()
+    for row in _readme_table(path, tag):
+        names.update(re.findall(r'`([a-z_.]+)`', row[0]))
+    return names
+
+
+@pytest.mark.parametrize('which', ['planner', 'elevation'])
+def test_readme_parameter_table_lists_exactly_the_keys_the_code_reads(which):
+    """
+    패키지 README(영문)의 파라미터 표에 코드가 읽는 키가 다 있고, 표에 적힌 키는 코드가 읽는 것이다.
+
+    예제 yaml 의 주석이 한국어라 README 의 표가 영문 설명을 맡는다. 값은 yaml 에만 적는다 (다른 검사들이 맞춘다).
+    """
+    readme, tag, in_code = {
+        'planner': (PLANNER_README, 'params:planner', _planner_keys_in_code),
+        'elevation': (ELEVATION_README, 'params:elevation', _elevation_keys_in_code),
+    }[which]
+    names, code = _readme_names(readme, tag), in_code()
+    assert not (names - code), f'{readme.parent.name}/README.md 의 표에 코드가 읽지 않는 키가 있다: {sorted(names - code)}'
+    assert not (code - names), f'{readme.parent.name}/README.md 의 표에 없는 키: {sorted(code - names)}'
+
+
+def test_readme_energy_values_match_the_set():
+    """플래너 README 에 적은 estimated_v1 의 값이 그 세트 파일과 같다 (가중치 · 계수를 바꾸면 README 도 고치게)."""
+    pkg = _leaves(_load(ENERGY_FILES['estimated_v1'])['energy_model']['ros__parameters'])
+    rows = _readme_table(PLANNER_README, 'energy:estimated_v1')
+    assert len(rows) >= 10, f'표의 줄이 {len(rows)} 개뿐이다 — 형식이 바뀌었나'
+    for key_cell, value_cell, *_ in rows:
+        key = key_cell.strip('`')
+        assert key in pkg, f'README 의 {key} 가 {ENERGY_FILES["estimated_v1"].name} 에 없다'
+        assert float(value_cell) == pytest.approx(pkg[key]), (
+            f'README 의 {key} = {value_cell}, {ENERGY_FILES["estimated_v1"].name} 은 {pkg[key]} — '
+            "README 의 '에너지 모델' 절(표와 그 아래 문장)을 고칠 것")
+
+
 def test_elevation_example_lists_exactly_the_keys_the_layer_reads():
     """
     패키지의 레이어 예제(elevation_params.yaml)에 적힌 키는 ElevationLayer 가 읽는 것이고, 읽는 키는 예제에 다 있다.
 
     2026-12-01 에 보니 레이어가 읽는 키 여덟(prior_map · rover_pose.* 등)이 예제에 없었다.
     """
-    in_code = set(re.findall(r'getParam\(\s*node,\s*p \+ "([a-z_.]+)"', ELEVATION_SOURCE.read_text()))
+    in_code = _elevation_keys_in_code()
     assert len(in_code) >= 30, f'코드에서 찾은 키가 {len(in_code)} 개뿐이다 — 읽는 방식이 바뀌었나'
     in_file = set(_leaves(_load(ELEVATION_FILE)['elevation_layer']['ros__parameters']))
     unread = sorted(in_file - in_code)
