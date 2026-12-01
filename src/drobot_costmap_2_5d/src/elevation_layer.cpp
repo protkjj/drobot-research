@@ -558,6 +558,9 @@ void ElevationLayer::pointCloudCallback(sensor_msgs::msg::PointCloud2::ConstShar
     const float sx = *ix, sy = *iy, sz = *iz;
     if (!std::isfinite(sx) || !std::isfinite(sy) || !std::isfinite(sz)) {continue;}
 
+    // 카메라 점에도 유효 거리를 건다 (withinSensorRange 주석)
+    if (!withinSensorRange(sx, sy, sz, max_sensor_range_)) {continue;}
+
     // 센서 프레임 -> 전역 프레임
     const double x = r00 * sx + r01 * sy + r02 * sz + t.x;
     const double y = r10 * sx + r11 * sy + r12 * sz + t.y;
