@@ -19,11 +19,12 @@
   <!-- 런타임에 생성된 메시지 코드를 로드하기 위해 필요 -->
   <exec_depend>rosidl_default_runtime</exec_depend>
 
-  <!-- rosidl이 이 패키지를 메시지 패키지로 인식하게 하는 태그 -->
-  <member_of_group>rosidl_interface_packages</member_of_group>
-
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
+
+  <!-- rosidl이 이 패키지를 메시지 패키지로 인식하게 하는 태그.
+       package.xml 의 스키마에서 member_of_group 은 의존성 태그들 뒤, export 앞에만 올 수 있다 -->
+  <member_of_group>rosidl_interface_packages</member_of_group>
 
   <export>
     <build_type>ament_cmake</build_type>
