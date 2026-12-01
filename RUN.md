@@ -545,6 +545,14 @@ tools/run_batch.py --worlds scn_mixed --planners proposed rover_only shortest_hy
   `planner_server` 를 이름으로 전부 죽이므로 (ROS 도메인이 달라도) `tools/planner_sensitivity.sh` 같은
   플래너 단독 실행과 겹치면 그쪽 결과가 깨진다. 2026-11-29 에 실제로 한 줄을 깼다.
 - 옵션 전체와 열의 뜻은 `tools/run_batch.py` 머리말에 있다.
+- **ROS 를 직접 설치한 머신(Docker · ssh 없음)에서는** `--sync tools/sync_local.sh` 를 준다 (2026-12-01).
+  sync.sh 의 `run` · `stop` 을 그 머신에서 바로 한다 — 순서 · 환경 변수 · 결과 JSON 이 같다. 시작 전에 직접 띄운 시뮬을 끌 것
+  (stop 이 이 머신의 시뮬 · Nav2 · 모드 관리자를 이름으로 전부 죽인다).
+  ```bash
+  tools/run_batch.py --sync tools/sync_local.sh --worlds scn_loop --energy estimated_v1 --repeats 10 \
+      --flight-backend gz_multicopter --launch-args "use_prior_map:=true slam:=false" \
+      --out benchmark/results/batch/loop_scanbias_20261201
+  ```
 - `batch.json` 에 그 배치를 돌린 코드의 커밋이 남는다. 몇 시간짜리 배치가 끊기면 같은 인자에 `--resume` 을 붙여
   같은 폴더에서 이어 돌린다 (끝난 실행은 건너뛴다).
 
@@ -572,6 +580,25 @@ nohup python3 tools/run_batch.py \
   `plot_main_experiment.py` · `plot_scenario_maps.py main` · `plot_flight_profile.py`.
 - 첫 본실험(2026-11-29, `main_20261129`)은 운동학 재생에 전역 지도가 센서 입력을 받는 설정이었다:
   `--flight-backend` 와 `--launch-args` 없이 같은 명령. 결과와 다시 돌린 이유는 `documents/reports/본실험 결과.md`.
+
+### 가중치만 바꿔 보기 (2026-11-30)
+
+launch 인자 `w_energy:=` · `w_time:=` · `w_switch:=` 가 세트 파일의 비용 가중치를 덮어쓴다 (비우면 세트 값).
+launch 첫머리에 `+ {...cost_weights.w_energy: ...}` 가, 플래너 로그에 `EnergyModel: wE=... wS=... wT=...` 가 찍힌다.
+
+```bash
+ros2 launch drobot_bringup navigation.launch.py world:=scn_loop planner:=proposed energy:=estimated_v1 \
+  w_energy:=0.60 w_time:=0.20 robot_model:=mesh use_prior_map:=true slam:=false
+```
+
+시뮬 없이 경계를 찾을 때 (가중치 쌍 `w_energy:w_time`, w_switch 는 세트 값):
+
+```bash
+WORLDS="scn_loop" SETS="estimated_v1" WEIGHTS=keep TRADES="0.60:0.20 0.47:0.33 0.45:0.35 0.39:0.41" \
+  START="11 1.5" GOAL="16 1.5" TIMEOUT=20 tools/planner_sensitivity.sh
+```
+
+`scn_loop` 은 w_time 0.33~0.35 에서 지상 → 비행으로 뒤집힌다 (REQUIREMENTS_TRACE F-10).
 
 ## 3-F. 비교 대상 — 같은 플래너에 제한만 건다 (2026-11-29)
 

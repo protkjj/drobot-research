@@ -65,6 +65,11 @@ COSTMAPS = ('local_costmap', 'global_costmap')
 
 # (costmap, 키): (nav2_params 에 있어야 하는 값, 이유)
 ALLOWED_ELEVATION_OVERRIDES = {
+    ('local_costmap', 'scan_topic'): (
+        '/scan_costmap', 'navigation.launch 의 scan_range_bias 가 거리를 +1 cm 민 스캔 — 칸 경계 면이 '
+        '바닥 칸에 찍혀 벽이 한 칸 두꺼워지던 것 (2026-12-01). 패키지 기본값은 노드 없이 쓸 때의 /scan'),
+    ('global_costmap', 'scan_topic'): (
+        '/scan_costmap', 'local_costmap 의 scan_topic 과 같은 이유'),
     ('local_costmap', 'cost_values.fly_over'): (
         254, '지역 지도는 지상 컨트롤러만 읽는다. 200 이면 DWB 가 밟는다 (D-2)'),
     ('global_costmap', 'clear_on_reset'): (

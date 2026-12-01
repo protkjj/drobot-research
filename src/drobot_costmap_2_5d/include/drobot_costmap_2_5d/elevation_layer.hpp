@@ -138,6 +138,20 @@ bool heightMayBeTruncated(
   double h, bool hit_by_scan, bool from_prior, double fov_top,
   double confident_max, double margin);
 
+/// 센서 원점에서 range 안의 점인가 (센서 프레임 좌표). range <= 0 이면 제한 없음.
+///
+/// max_sensor_range 는 'D435i depth 유효 범위' 로 적혀 있었는데 LiDAR 에만 걸리고 카메라 점에는
+/// 걸리지 않았다. 2026-12-01 scn_tall · scn_detour (전역 센서 켬, 반복 20 회): 출발 자리에서 6~9 m
+/// 떨어진 바닥이 등급 200 점으로 흩어져 찍히고, 그 둘레의 경로 여유 · inflation 이 1.2 m 통로를
+/// 닫아 로버 only 가 10 회 중 2 회 '해 없음' 으로 중단됐다
+/// (본실험 결과.md 9-3: 3 m 안은 바닥 오차 0,
+/// 5~9 m 는 4~6 cm). 먼 바닥일수록 작은 몸체 흔들림이 크게 부풀어
+/// 단차 한계(0.05 m)를 넘는다.
+inline bool withinSensorRange(double sx, double sy, double sz, double range)
+{
+  return range <= 0.0 || sx * sx + sy * sy + sz * sz <= range * range;
+}
+
 /// 카메라 점 (sx, sy, sz)(센서 프레임: x 전방 · y 왼쪽 · z 위, gz rgbd 점군)과 같은 깊이 ·
 /// 같은 이미지 열에서 화면 위쪽 끝에 있는 점의 전역 z. r2* 는 센서→전역 회전행렬의 셋째 행,
 /// tz 는 센서 원점의 전역 z, tan_half_vfov 는 수직 시야 반각의 tan.
