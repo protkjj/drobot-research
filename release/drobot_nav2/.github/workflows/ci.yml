@@ -18,9 +18,18 @@ jobs:
         working-directory: ws
         shell: bash
         run: |
-          apt-get update
+          # archive.ubuntu.com is sometimes unreachable from GitHub-hosted runners. A plain "apt-get update" only
+          # warns about that and the failure shows up later as "package is not installable", so make it an error
+          # and fall back to the mirror hosted next to the runners.
+          apt_update() { apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o APT::Update::Error-Mode=any; }
+          apt_update || {
+            echo "::warning::Default Ubuntu mirror unreachable, switching to azure.archive.ubuntu.com"
+            sed -i -E 's#http://(archive|security)\.ubuntu\.com#http://azure.archive.ubuntu.com#g' \
+                /etc/apt/sources.list.d/ubuntu.sources
+            apt_update
+          }
           rosdep update --rosdistro jazzy
-          rosdep install --from-paths src --ignore-src -r -y --rosdistro jazzy
+          rosdep install --from-paths src --ignore-src -y --rosdistro jazzy
 
       - name: Build
         working-directory: ws
@@ -30,6 +39,7 @@ jobs:
           colcon build --event-handlers console_cohesion+
 
       - name: Test
+        id: test
         working-directory: ws
         shell: bash
         run: |
@@ -37,7 +47,7 @@ jobs:
           colcon test --event-handlers console_cohesion+ --return-code-on-test-failure
 
       - name: Test results
-        if: always()
+        if: ${{ always() && steps.test.outcome != 'skipped' }}
         working-directory: ws
         shell: bash
         run: |
