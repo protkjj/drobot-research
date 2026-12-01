@@ -400,7 +400,13 @@ def launch_setup(context):
             raise RuntimeError(f"controller_lookahead:={controller_lookahead} — 0 보다 커야 한다.")
         size_rewrites['controller_server.ros__parameters.FollowPath.forward_prune_distance'] = str(
             float(controller_lookahead))
-        print(f"[INFO] controller_lookahead -> {float(controller_lookahead):g} m")
+        # 지나온 쪽으로 남기는 길이(prune_distance)도 같은 값으로 줄인다. DWB 는 받은 경로에서 로봇과 prune_distance 안에 있는
+        # 첫 점부터, 로봇에서 forward_prune_distance 보다 멀어지는 첫 점 앞까지를 쓴다. 앞쪽만 줄이면 (2.0 / 1.2), 계획이 오래 걸려
+        # 경로의 시작이 로봇보다 1.2 m 넘게 뒤에 있을 때 첫 점이 곧 끝 점이 되어 쓸 점이 없다 — 'Resulting plan has 0 poses in it'.
+        # scn_wc_sc8 (계획 한 번에 약 3 s, 그동안 1.2 m 를 간다) 에서 그 오류가 되풀이되어 195 s 에 중단됐다.
+        size_rewrites['controller_server.ros__parameters.FollowPath.prune_distance'] = str(
+            float(controller_lookahead))
+        print(f"[INFO] controller_lookahead -> {float(controller_lookahead):g} m (forward_prune_distance · prune_distance)")
 
     # RewrittenYaml 은 '이미 있는 키'만 치환한다. params 파일의 두 elevation_layer
     # 블록에 prior_map: "" 가 들어 있어야 여기서 채워진다.

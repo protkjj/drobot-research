@@ -418,10 +418,12 @@ def test_global_size_and_planner_timeout_keys_exist(name):
     assert (gc['width'], gc['height'], gc['origin_x'], gc['origin_y']) == (30, 20, -2.0, -2.0)
     assert float(nav2['planner_server']['ros__parameters']['GridBased']['timeout']) > 0.0
     # 컨트롤러가 보는 경로 길이: 파일의 값은 DWB 기본값(2.0) 그대로여야 한다 — 인자를 안 주면 기존 실험과 같은 동작이다
-    assert nav2['controller_server']['ros__parameters']['FollowPath']['forward_prune_distance'] == 2.0
+    follow = nav2['controller_server']['ros__parameters']['FollowPath']
+    assert follow['forward_prune_distance'] == 2.0 and follow['prune_distance'] == 2.0
     src = LAUNCH_FILE.read_text()
     for key in ("g + 'width'", "g + 'height'", "'planner_server.ros__parameters.GridBased.timeout'",
-                "'controller_server.ros__parameters.FollowPath.forward_prune_distance'"):
+                "'controller_server.ros__parameters.FollowPath.forward_prune_distance'",
+                "'controller_server.ros__parameters.FollowPath.prune_distance'"):
         assert key in src, f'launch 가 {key} 를 덮어쓰지 않는다'
 
 
