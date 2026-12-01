@@ -2,8 +2,8 @@
 Changelog for package drobot_nav2_plugins
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+0.1.0 (2026-12-02)
+------------------
 * First public release.
 * ``drobot_nav2_plugins::ModeAwareController``: outputs zero velocity during a flight segment and hands over to the
   inner controller on the ground. After landing it cuts the path so that it is followed from the landing spot.

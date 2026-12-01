@@ -4,7 +4,7 @@
   <name>drobot_msgs</name>
   <version>0.1.0</version>
   <description>Message types for the take-off and landing points of a drive-and-fly plan (ModeSwitchPoint, ModeSwitchPlan)</description>
-  <maintainer email="protkjj@users.noreply.github.com">kj</maintainer>
+  <maintainer email="233691867+protkjj@users.noreply.github.com">kj</maintainer>
   <license>MIT</license>
   <author>leo11dk</author>
 

@@ -4,7 +4,7 @@
   <name>drobot_hybrid_planner</name>
   <version>0.1.0</version>
   <description>Energy-aware 2.5D global planner plugin for Nav2 that plans driving and flying together (grid A* over ground and air modes)</description>
-  <maintainer email="protkjj@users.noreply.github.com">kj</maintainer>
+  <maintainer email="233691867+protkjj@users.noreply.github.com">kj</maintainer>
   <license>MIT</license>
   <author>leo11dk</author>
 

@@ -2,8 +2,8 @@
 Changelog for package drobot_hybrid_planner
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+0.1.0 (2026-12-02)
+------------------
 * First public release.
 * ``drobot_hybrid_planner::HybridAStarPlanner``: a Nav2 global planner that plans driving and flying together in one
   search (grid A*, cost = wE x energy + wS x mode switches + wT x time).

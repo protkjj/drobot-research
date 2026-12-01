@@ -4,7 +4,7 @@
   <name>drobot_nav2_plugins</name>
   <version>0.1.0</version>
   <description>Nav2 wrapper plugins that hold the ground controller and the progress checker while the robot is flying (driven by /mode_state)</description>
-  <maintainer email="protkjj@users.noreply.github.com">kj</maintainer>
+  <maintainer email="233691867+protkjj@users.noreply.github.com">kj</maintainer>
   <license>MIT</license>
   <author>essong2220</author>
 

@@ -2,8 +2,8 @@
 Changelog for package drobot_costmap_2_5d
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+0.1.0 (2026-12-02)
+------------------
 * First public release.
 * ``drobot_costmap_2_5d::ElevationLayer``: a costmap layer that collects a height per cell from a camera point cloud, a
   LiDAR scan and an optional prior height map, and assigns one of four classes (free, rover-traversable, fly-over,

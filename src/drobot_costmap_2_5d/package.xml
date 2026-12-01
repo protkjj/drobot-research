@@ -4,7 +4,7 @@
   <name>drobot_costmap_2_5d</name>
   <version>0.1.0</version>
   <description>Nav2 costmap layer plugins that build a 2.5D elevation map from an RGB-D point cloud and LiDAR and classify terrain for drive-and-fly planning</description>
-  <maintainer email="protkjj@users.noreply.github.com">kj</maintainer>
+  <maintainer email="233691867+protkjj@users.noreply.github.com">kj</maintainer>
   <license>MIT</license>
   <author>leo11dk</author>
 
