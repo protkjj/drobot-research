@@ -50,6 +50,10 @@
                                       시도도 record_run 까지 갔으면 한 줄씩 남는다
                                 경로  저장소 기준 상대 경로의 다른 CSV (있는 폴더여야 한다)
     --out DIR                 출력 폴더 (기본 benchmark/results/batch/<시작 시각>)
+    --render3d 방식 ...       배치가 끝나면 3D 재생 그림을 <출력>/render3d/ 에 만든다 (benchmark/four_planner_lab/render_batch_3d.py).
+                              조건마다 정지 그림, 여기 적은 방식은 영상도 (기본 proposed · 'all' · 'none' 은 영상 없이 · 'off' 는 아예 안 한다).
+                              그리는 환경(~/.venvs/drobot-viz, 환경변수 DROBOT_VIZ_PYTHON 으로 바꿀 수 있다)이 없으면 건너뛴다.
+                              시뮬을 다 끈 뒤에 그리고, 그리기가 끝나야 돌아온다 — 이어서 도는 다음 배치와 겹치지 않는다
     --attempt-timeout SEC     시도 하나의 벽시계 상한 (기본 기록 시간 + 420)
     --verbose                 ./sync.sh 의 출력을 그대로 보여준다
 
@@ -58,6 +62,7 @@
     logs/<같은 이름>.log                          그 시도의 ./sync.sh 출력
     logs/<같은 이름>.sim.log · .mode_manager.log  그 시도의 시뮬 로그 (시뮬을 돌린 머신에서 부를 때만)
     runs.csv                                       실행별 한 줄 — 끝날 때마다 덧붙인다
+    render3d/                                      3D 재생 그림 · 영상과 index.html (--render3d) — git 이 무시한다
     aggregate.csv                                  월드 x 플래너 x 세트 집계
     batch.json                                     어떻게 돌렸는지 (인자, 시각, 코드의 커밋, 실패한 시도 수).
                                                    시작할 때 쓰고 끝에 채운다 — 중간에 죽어도 남는다
@@ -363,6 +368,9 @@ def parse_args(argv=None) -> argparse.Namespace:
                     help="--out 에 이미 있는 runs.csv 를 이어서 돌린다 — 끝난 (반복, 월드, 플래너, 세트)는 "
                          "건너뛴다. 몇 시간짜리 배치가 중간에 끊겼을 때 쓴다")
     ap.add_argument("--attempt-timeout", type=float, default=None, metavar="SEC")
+    ap.add_argument("--render3d", nargs="+", default=["proposed"], metavar="방식",
+                    help="배치가 끝나면 3D 재생 그림을 만든다 — 여기 적은 방식은 영상도 (기본 proposed). "
+                         "'all' | 'none' (영상 없이) | 'off' (안 한다)")
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--sync", default=str(REPO / "sync.sh"),
                     help="sync.sh 경로 (시험용)")
@@ -487,6 +495,26 @@ def _terminate(signum, frame):
     raise KeyboardInterrupt
 
 
+VIZ_PYTHON = Path(os.environ.get("DROBOT_VIZ_PYTHON", str(Path.home() / ".venvs/drobot-viz/bin/python")))
+
+
+def render_3d(out: Path, videos: list[str]) -> None:
+    """배치의 실행들을 3D 로 그린다 (render_batch_3d.py). 환경이 없거나 실패해도 배치의 결과는 그대로다."""
+    if "off" in videos:
+        return
+    if not VIZ_PYTHON.is_file():
+        print(f"3D 그림은 건너뛴다 — 그리는 환경이 없다 ({VIZ_PYTHON}). 만드는 법: benchmark/four_planner_lab/render_run_3d.py 머리말")
+        return
+    print(f"\n3D 재생 그림을 만든다 -> {out / 'render3d'}", flush=True)
+    try:
+        done = subprocess.run([str(VIZ_PYTHON), str(REPO / "benchmark/four_planner_lab/render_batch_3d.py"), str(out),
+                               "--videos", *videos], cwd=REPO, timeout=3 * 3600)
+        if done.returncode != 0:
+            print(f"! 3D 그림 일부를 만들지 못했다 (exit {done.returncode}) — 배치의 결과와는 무관하다", file=sys.stderr)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"! 3D 그림을 만들지 못했다: {e}", file=sys.stderr)
+
+
 def main(argv=None) -> int:
     a = parse_args(argv)
     started_at = datetime.now()
@@ -573,6 +601,8 @@ def main(argv=None) -> int:
     print(f"출력: {out}")
     if interrupted:
         print("이어 돌리려면 같은 인자에 --resume 을 붙인다")
+    elif stopped:                                    # 시뮬이 꺼진 것을 확인한 뒤에만 그린다 (GPU 를 같이 쓰지 않게)
+        render_3d(out, a.render3d)
     return 1 if (not_started or interrupted) else 0
 
 

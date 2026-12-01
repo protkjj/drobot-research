@@ -14,7 +14,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import map_lab as L  # noqa: E402
 
-from scenario_defs import LADDER_SET, MIXED_STEP_SET, SCENARIOS, STEP_SET, WALL_T  # noqa: E402
+from scenario_defs import (LADDER_SET, MIXED_STEP_SET, PUBLIC_SET, PUBLIC_VARIANT_SET, SCENARIOS,  # noqa: E402
+                           STEP_HEIGHT_SET, STEP_SET, WALL_T)
 
 
 def scenario(name: str):
@@ -24,9 +25,11 @@ def scenario(name: str):
     return L.make_map(w, h, s['boxes'], s['start'], s['goal'], name=name, wall=WALL_T), s['desc']
 
 
-# 턱 맵은 뺀다 — 이 모델에는 단차 규칙이 없다 (scenario_defs.STEP_SET · MIXED_STEP_SET 주석)
-# 우회 사다리(scn_ladder_*)도 뺀다 — 손익분기 측정용이다 (scenario_defs.LADDER_SET)
-NAMES = [n for n in SCENARIOS if n not in STEP_SET + MIXED_STEP_SET + LADDER_SET]
+# 턱 맵은 뺀다 — 이 모델에는 단차 규칙이 없다 (scenario_defs.STEP_SET · MIXED_STEP_SET · STEP_HEIGHT_SET 주석).
+# 공개 맵(PUBLIC_SET · PUBLIC_VARIANT_SET)도 뺀다 — 둘레 벽이 이 모델의 것(두께 0.1 m 의 직사각형)과 다르다.
+# 우회 사다리(scn_ladder_*)도 뺀다 — 손익분기 측정용이다 (scenario_defs.LADDER_SET).
+NAMES = [n for n in SCENARIOS
+         if n not in STEP_SET + MIXED_STEP_SET + STEP_HEIGHT_SET + PUBLIC_SET + PUBLIC_VARIANT_SET + LADDER_SET]
 
 
 def model_for(setname: str):

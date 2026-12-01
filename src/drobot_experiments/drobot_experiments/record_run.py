@@ -64,6 +64,11 @@ try:
 except ImportError:            # 메시지 패키지가 없으면 그 토픽만 건너뛴다
     ModeSwitchPlan = None
 
+try:
+    from sensor_msgs.msg import JointState
+except ImportError:            # 없으면 팔 관절 각도만 남기지 않는다
+    JointState = None
+
 # benchmark/envs/heightmap.py 와 config/spawn_positions.yaml 의 값.
 # 여기 하드코딩하는 이유: 컨테이너 안에서 benchmark/ 를 import 하지 않으려고.
 GOALS = {
@@ -99,6 +104,29 @@ GOALS = {
     "scn_sill":         (19.0, 2.0),
     "scn_curb":         (19.0, 2.0),
     "scn_mixed_step":   (19.0, 2.0),
+    "scn_step_2cm":     (19.0, 2.0),
+    "scn_step_3cm":     (19.0, 2.0),
+    "scn_step_5cm":     (19.0, 2.0),
+    "scn_step_6cm":     (19.0, 2.0),
+    # 공개 맵 (benchmark/world_collection/worlds.json 과 같은 값)
+    "scn_wc_sc4":                     (18.3, 11.1),
+    "scn_wc_sc8":                     (28.7, 19.0),
+    "scn_wc_sc2a":                    (29.6, 12.1),
+    "scn_wc_sc3":                     (21.2, 18.2),
+    "scn_wc_maze_perfect":            (18.85, 18.85),
+    "scn_wc_maze_braid50":            (18.85, 18.85),
+    "scn_wc_sc7a":                    (28.2, 21.2),
+    "scn_wc_sc7b":                    (28.2, 21.2),
+    "scn_wc_rp2":                     (53.8, 33.0),
+    "scn_wc_sc4_blocked":             (18.3, 11.1),
+    "scn_wc_sc8_blocked":             (28.7, 19.0),
+    "scn_wc_sc2a_blocked":            (29.6, 12.1),
+    "scn_wc_sc3_blocked":             (21.2, 18.2),
+    "scn_wc_maze_perfect_blocked":    (18.85, 18.85),
+    "scn_wc_maze_braid50_blocked":    (18.85, 18.85),
+    "scn_wc_rp2_lowered":             (53.8, 33.0),
+    "scn_wc_sc8_x15_low":             (43.05, 28.5),
+    "scn_wc_sc7b_steps":              (28.2, 21.2),
 }
 
 # Nav2 가 성공을 낸 뒤 로봇이 지상 모드로 돌아오기를 기다리는 상한 (s) — wait_until_grounded.
@@ -110,6 +138,12 @@ GROUND_STATE = "GROUND"
 # 비행 전력 시계열을 남기는 간격 (s). energy_logger 는 20 Hz 로 낸다 — 적분은 전부 쓰고
 # 기록만 솎는다 (그림·로터가 돈 시간 계산용).
 AIR_SERIES_DT = 0.1
+
+# 팔 관절 넷 (로버 0 rad <-> 드론 1.5708 rad) — drobot_controller/transform_manager.py 의 ARM_JOINTS 와 같다.
+# 변신하는 동안의 실제 각도를 남겨, 3D 재생(benchmark/four_planner_lab/render_run_3d.py)이 Gazebo 의 변신을
+# 그대로 다시 그리게 한다. 측정 · 집계에는 쓰지 않는다.
+ARM_JOINTS = ("lf_arm_rev", "lr_arm_rev", "rf_arm_rev", "rr_arm_rev")
+ARM_MIN_STEP_RAD = 0.005      # 어느 팔이든 이만큼 넘게 바뀐 때만 적는다 (가만히 있는 동안은 쌓지 않는다)
 
 LATCHED = QoSProfile(depth=1,
                      reliability=QoSReliabilityPolicy.RELIABLE,
@@ -142,6 +176,7 @@ class Recorder(Node):
         self.takeoff_plans = []   # [{t, switches}] — 이륙할 때마다 그때 유효하던 전환 계획
         self.mode_now = None
         self.cmd = []             # 컨트롤러 명령 [(t, vx, wz)]
+        self.arm_joints = []      # 팔 관절 각도 [(t, lf, lr, rf, rr)] — 바뀔 때만 (ARM_MIN_STEP_RAD)
         self.t_goal = None        # 목표를 보낸 시각
         # Nav2 가 결과를 낸 시각 (기록 시작 기준 s). 비행 중에 성공이 나면 기록은 착륙까지 이어지므로
         # duration_s 와 다르다 — 그 차이가 '목표 위에 온 뒤 내려와 로버로 돌아오는 데 든 시간' 이다.
@@ -167,6 +202,8 @@ class Recorder(Node):
         # mode_manager 가 실제로 뭘 했는지. 계획과 실행은 다를 수 있다.
         self.create_subscription(String, "/mode_state", self._on_mode, 10)
         self.create_subscription(Float32, "/energy/air_power", self._on_air, 10)
+        if JointState is not None:
+            self.create_subscription(JointState, "/joint_states", self._on_joints, 20)
         if ModeSwitchPlan is not None:
             self.create_subscription(ModeSwitchPlan, "/mode_switch_points",
                                      self._on_switch, LATCHED)
@@ -202,6 +239,16 @@ class Recorder(Node):
         """
         self.cmd.append((round(time.time() - self.t0, 3),
                          round(msg.linear.x, 4), round(msg.angular.z, 4)))
+
+    def _on_joints(self, msg):
+        """팔 관절 넷의 각도 — 처음 한 번과, 그 뒤로는 바뀔 때만 남긴다."""
+        try:
+            pos = [float(msg.position[msg.name.index(j)]) for j in ARM_JOINTS]
+        except (ValueError, IndexError):
+            return                # 팔 관절이 들어 있지 않은 메시지
+        last = self.arm_joints[-1][1:] if self.arm_joints else None
+        if last is None or max(abs(a - b) for a, b in zip(pos, last)) >= ARM_MIN_STEP_RAD:
+            self.arm_joints.append((round(time.time() - self.t0, 3), *(round(v, 4) for v in pos)))
 
     def _on_air(self, msg: Float32):
         """비행 전력(W)을 실험 내내 적분한다. 지상에서는 로터가 멈춰 0 이다."""
@@ -382,6 +429,8 @@ class Recorder(Node):
             "flight_energy_sim_wh": (round(self.air_j / 3600.0, 4) if self.air_seen else None),
             # 그 전력의 시계열 [(t, W)] — 0.1 s 간격. 토픽이 없었으면 빈 목록
             "air_power": self.air_power,
+            # 팔 관절 각도 (rad) — 3D 재생용. 토픽이 없었으면 samples 가 빈 목록이다
+            "arm_joints": {"names": list(ARM_JOINTS), "samples": self.arm_joints},
             "duration_s": round(time.time() - self.t0, 2),
             # Nav2 가 결과를 낸 시각과, 끝날 때 지상 모드였는지 (wait_until_grounded)
             "nav_result_s": self.nav_result_s,

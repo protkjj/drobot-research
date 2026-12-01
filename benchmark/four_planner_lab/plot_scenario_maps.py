@@ -19,6 +19,16 @@
        (scn_mixed_wide · scn_mixed_step) x 두 방식(제안 · 최단거리)의 1 회차 궤적.
        scn_mixed_wide 는 본실험 배치(MAIN_BATCH)의 기록을 쓴다.
 
+    python3 benchmark/four_planner_lab/plot_scenario_maps.py public [공개 맵 배치 폴더]
+    -> documents/reports/figures/fig_public_variant_maps.{png,pdf}   공개 맵 SC4 의 원본과 변형
+       (scn_wc_sc4 · scn_wc_sc4_blocked) x 두 방식(제안 · 최단거리)의 1 회차 궤적.
+       벽이 많아 상자마다 높이를 적지 않는다 — 높이는 범례의 회색 농도로 읽는다.
+
+    python3 benchmark/four_planner_lab/plot_scenario_maps.py public9 [공개 맵 배치 폴더] [방식]
+    python3 benchmark/four_planner_lab/plot_scenario_maps.py public_variants [공개 맵 배치 폴더] [방식]
+    -> documents/reports/figures/fig_public_maps.{png,pdf}       공개 맵 아홉 개(원본 그대로)를 한 장에 — 그 방식(기본 제안)의 1 회차 궤적.
+       맵마다 크기가 달라 칸마다 축척이 다르다 (축 눈금이 m 다). 장애물은 '날아 넘을 수 있는 높이인가' 두 등급으로만 칠한다.
+
 맵     scenario_defs.py 의 정의 그대로 — 둘레 벽, 장애물(회색 농도와 숫자 = 높이), 출발, 목표.
 궤적   benchmark/results/sim_<맵>_estimated_v1.json 의 odom (제안 플래너, 맵마다 1회 실행).
        main 이면 배치 폴더(tools/run_batch.py 의 출력, 기본 MAIN_BATCH)의 제안 방식 1 회차 실행.
@@ -48,8 +58,8 @@ from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.patches import Patch, Rectangle  # noqa: E402
 from matplotlib.ticker import MultipleLocator  # noqa: E402
 
-from scenario_defs import (FIRST_SET, MAIN_SET, MIXED_STEP_SET, SCENARIOS, STEP_SET, WALL_H, WALL_T,  # noqa: E402
-                           wall_boxes)
+from scenario_defs import (FIRST_SET, MAIN_SET, MIXED_STEP_SET, PUBLIC_ADDED, PUBLIC_LOWERED, PUBLIC_PAIR,  # noqa: E402
+                           PUBLIC_SET, PUBLIC_VARIANT_SET, SCENARIOS, STEP_SET, WALL_T, walls_of)
 
 SET = 'estimated_v1'
 ORDER = ('scn_open', 'scn_short_detour', 'scn_blocked', 'scn_mixed', 'scn_tall', 'scn_loop')   # 그림에 놓는 순서
@@ -67,21 +77,35 @@ ZOOM_IF, ZOOM_MAX = 0.4, 2.5   # 궤적의 가로 범위가 맵 너비의 이 �
 ZOOM_LINK = '#c9c9c9'     # 확대 그림과 원래 자리를 잇는 선 (어두운 장애물 위에 긋는다)
 # 높이 등급별 회색 (낮음 -> 높음). 한 색상의 밝기 단계로 검사한 것: 단조, 단계 차 충분, 가장 밝은 것도 바탕과 2:1 이상
 HEIGHT_GRAYS = ('#b0b0b0', '#7d7d7d', '#3d3d3d')
-HEIGHTS = sorted({b[4] for n in FIRST_SET + MAIN_SET for b in SCENARIOS[n]['boxes']} | {WALL_H})
+HEIGHTS = sorted({b[4] for n in FIRST_SET + MAIN_SET for b in walls_of(SCENARIOS[n]) + list(SCENARIOS[n]['boxes'])})
 assert len(HEIGHTS) == len(HEIGHT_GRAYS), f'높이 등급이 {len(HEIGHTS)}개다 — HEIGHT_GRAYS 를 맞출 것'
 GRAY = dict(zip(HEIGHTS, HEIGHT_GRAYS))
 LABEL_INK = dict(zip(HEIGHTS, (INK, 'white', 'white')))     # 채운 색 위에 놓는 글자 색
 # 턱 그림의 높이 등급 (0.04 · 0.1 · 0.5 · 3 m) — 같은 밝기 범위를 네 단계로 나눴다. 이 그림 안에서만 쓴다
-STEP_HEIGHTS = sorted({b[4] for n in STEP_FAMILY for b in SCENARIOS[n]['boxes']} | {WALL_H})
+STEP_HEIGHTS = sorted({b[4] for n in STEP_FAMILY for b in walls_of(SCENARIOS[n]) + list(SCENARIOS[n]['boxes'])})
 STEP_HEIGHT_GRAYS = ('#b0b0b0', '#8a8a8a', '#646464', '#3d3d3d')
 assert len(STEP_HEIGHTS) == len(STEP_HEIGHT_GRAYS), f'턱 그림의 높이 등급이 {len(STEP_HEIGHTS)}개다'
 # 섞은 맵 그림: 장애물이 섞인 두 맵 x 두 방식. 높이 등급이 다섯(0.04 · 0.1 · 0.2 · 0.5 · 3 m)이라 같은 밝기 범위를
 # 다섯 단계로 나눴다 (밝기 L* 72 · 61 · 49 · 38 · 26 — 단계 차 11 이상). 이 그림 안에서만 쓴다
 MIXED_BATCH = fc.SIM_RESULTS / 'batch' / 'mixed_step_20261201'
 MIXED_FAMILY = ('scn_mixed_wide',) + MIXED_STEP_SET
-MIXED_HEIGHTS = sorted({b[4] for n in MIXED_FAMILY for b in SCENARIOS[n]['boxes']} | {WALL_H})
+MIXED_HEIGHTS = sorted({b[4] for n in MIXED_FAMILY for b in walls_of(SCENARIOS[n]) + list(SCENARIOS[n]['boxes'])})
 MIXED_HEIGHT_GRAYS = ('#b0b0b0', '#939393', '#757575', '#595959', '#3d3d3d')
 assert len(MIXED_HEIGHTS) == len(MIXED_HEIGHT_GRAYS), f'섞은 맵 그림의 높이 등급이 {len(MIXED_HEIGHTS)}개다'
+# 공개 맵 그림 (World Collection)
+#   public   SC4 의 원본과 변형 x 두 방식. 높이 등급은 셋(0.04 · 0.5 · 2 m)이라 HEIGHT_GRAYS 를 그대로 쓴다
+#   public9  아홉 맵을 한 장에 (제안 방식). 높이가 여섯 가지(1.2 ~ 4 m)인데 읽는 데 필요한 것은 '날아 넘을 수 있나' 라
+#            두 등급으로만 칠한다 — NO_FLY_H 이하 / 초과
+PUBLIC_BATCH = fc.SIM_RESULTS / 'batch' / 'public_20261201'
+LADDER_BATCH = fc.SIM_RESULTS / 'batch' / 'step_ladder_20261201'     # 턱 높이 사다리의 네 맵
+PUBLIC_HEIGHTS = sorted({b[4] for n in PUBLIC_PAIR for b in walls_of(SCENARIOS[n]) + list(SCENARIOS[n]['boxes'])})
+assert len(PUBLIC_HEIGHTS) == len(HEIGHT_GRAYS), f'공개 맵 그림의 높이 등급이 {len(PUBLIC_HEIGHTS)}개다'
+NO_FLY_H = 1.55           # 이보다 높으면 날아 넘지 못한다 (elevation_layer 의 fly_over_max)
+#   public_variants  변형 일곱 개를 한 장에. 더한 상자(문턱 · 바리케이드)는 깊이가 0.2 m 라 이 축척에서 보이지 않는다 —
+#                    테두리를 두르고 이름표로 가리킨다. 낮춘 선반(RP2)에는 새 높이를 적는다.
+#                    높이 등급은 넷: 문턱 / 0.5 m (바리케이드 · 낮춘 선반) / 날아 넘을 수 있는 원본 상자 / 벽
+ADDED_MAX_H = 1.0         # 변형에서 더하거나 낮춘 상자는 이보다 낮다 (원본의 상자는 모두 1.2 m 이상)
+STEP_MAX_H = 0.05         # 이 높이까지는 밟고 지나간다 (플래너의 max_step_height)
 
 
 def passage(size, box) -> float:
@@ -121,6 +145,24 @@ def describe(name: str) -> str:
         assert gap[0] > 0 and gap[2] == 0
         assert b[1][2] == b[0][3] and abs((s['size'][1] - WALL_T) - b[1][3]) < 1e-9, '문턱이 단의 통로를 채워야 한다'
         return f'{b[0][4] * 100:g} cm curb, {b[1][4] * 100:g} cm sill, {hh[2]} barricade'
+    if name in PUBLIC_SET + PUBLIC_VARIANT_SET:              # 원본 그대로 / 문턱 · 바리케이드를 더한 것
+        parts = [w for w in s['source'].split('_') if w not in ('kr', 'rb')]
+        tall = sorted({x[4] for x in b if x[4] > NO_FLY_H})
+        flyable = sorted({x[4] for x in b if 1.0 <= x[4] <= NO_FLY_H})
+        walls = f'{tall[0]:g} m walls' if len(tall) == 1 else f'{tall[0]:g}–{tall[-1]:g} m walls'
+        if flyable:
+            walls += f', {flyable[0]:g} m blocks' if len(flyable) == 1 else f', {flyable[0]:g}–{flyable[-1]:g} m blocks'
+        base = f"{parts[0]} {' '.join(parts[1:])}: {walls}"
+        if name in PUBLIC_SET:
+            return base
+        sills = [x for x in PUBLIC_ADDED[name] if x[4] <= STEP_MAX_H]
+        low = [x for x in PUBLIC_ADDED[name] if x[4] > STEP_MAX_H]
+        lowered = PUBLIC_LOWERED[name]
+        assert len({x[4] for x in sills}) == 1 and len(low) + (1 if lowered else 0) == 1
+        where = f' in all {len(sills)} doors' if len(sills) > 1 else ''
+        if lowered:                                          # 높이를 바꾼 변형 (RP2)
+            return f'{parts[0]} + {len(lowered)} racks lowered to {lowered[0][4]:g} m + {sills[0][4] * 100:g} cm sill{where}'
+        return f'{parts[0]} + {sills[0][4] * 100:g} cm sill{where} + {low[0][4]:g} m barricade'
     raise KeyError(name)
 
 
@@ -273,7 +315,7 @@ def label_height(ax, box, others, keepout: np.ndarray, x_room, fs: float, y_room
 def draw_scene(ax, run: dict) -> None:
     """벽 · 장애물 · 궤적 · 출발 · 목표를 그린다 (축 범위와 글자는 부르는 쪽에서 정한다)."""
     s, od = SCENARIOS[run['name']], run['odom']
-    for x0, x1, y0, y1, hgt in wall_boxes(s['size']) + list(s['boxes']):
+    for x0, x1, y0, y1, hgt in walls_of(s) + list(s['boxes']):
         ax.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, fc=GRAY[hgt], ec='none', zorder=2))
     # 궤적: 비행 구간에서 끊어 주행 구간만 실선으로
     halo = [patheffects.Stroke(linewidth=3.0, foreground='white'), patheffects.Normal()]
@@ -371,6 +413,8 @@ def draw_map(ax, run: dict, fs: float = 6.5) -> None:
     if win is not None:                                      # 키운 그림과 원래 자리도 글자가 피한다
         zoom = add_zoom(ax, run, win, keep, fs)
         keep = np.vstack([keep, rect_points(*zoom), rect_points(*win)])
+    if run['name'] in PUBLIC_SET + PUBLIC_VARIANT_SET:       # 벽이 수십 개라 상자마다 적지 않는다 — 높이는 범례로 읽는다
+        return
     for i, b in enumerate(s['boxes']):
         if not in_window(b, win):
             label_height(ax, b, [o[:4] for k, o in enumerate(s['boxes']) if k != i], keep, (WALL_T, w - WALL_T), fs,
@@ -387,7 +431,7 @@ def legend_handles(runs: list[dict]) -> tuple[list, list]:
                   Line2D([], [], color=C_AIR, lw=0, marker='v', ms=5.4, mec='white', mew=0.7, label='landing')]
     track += [Line2D([], [], color=INK, lw=0, marker='s', ms=4.6, mfc='white', mew=0.9, label='start'),
               Line2D([], [], color=INK, lw=0, marker='*', ms=8.0, mfc='white', mew=0.8, label='goal')]
-    present = sorted({b[4] for r in runs for b in SCENARIOS[r['name']]['boxes']} | {WALL_H})
+    present = sorted({b[4] for r in runs for b in walls_of(SCENARIOS[r['name']]) + list(SCENARIOS[r['name']]['boxes'])})
     heights = [Patch(fc=GRAY[v], ec='none', label=f'{v:g} m') for v in present]
     return track, heights
 
@@ -454,6 +498,148 @@ def draw_single(run: dict):
     fig.text((W - right) / W, (foot + ah + 0.055) / H, describe(name), fontsize=6.6, color=INK2, va='bottom',
              ha='right')
     add_legends(fig, [run], 0.08, foot - 0.40, W - right - 0.62)
+    return fig
+
+
+def source_title(name: str) -> str:
+    """공개 맵의 원본 이름 (예: 'SC8 zigzag')."""
+    parts = [w for w in SCENARIOS[name]['source'].split('_') if w not in ('kr', 'rb')]
+    return f"{parts[0]} {' '.join(parts[1:])}"
+
+
+def mark_added(ax, run: dict, fs: float = 6.0) -> None:
+    """변형에 더한 낮은 상자(바리케이드 · 문턱)에 테두리를 두르고, 이름표를 가는 선으로 잇는다. 낮춘 선반에는 새 높이를 적는다.
+
+    더한 상자는 깊이가 0.2 m 라 맵 전체를 그리는 축척에서는 선 하나로도 보이지 않는다. 문턱이 여럿이면(SC4 · RP2) 궤적에 가장
+    가까운 것 하나에만 이름표를 단다. 이름표는 궤적 · 출발 · 목표 · 다른 이름표에서 떨어진 자리 가운데 상자에 가장 가까운 곳에
+    놓는다 (바탕이 흰색이라 벽 위에 놓여도 읽힌다).
+    """
+    od = run['odom']
+    added = PUBLIC_ADDED.get(run['name'], [])
+    lowered = PUBLIC_LOWERED.get(run['name'], [])
+    if not added and not lowered:
+        return
+    for x0, x1, y0, y1, hgt in added:
+        ax.add_patch(Rectangle((x0, y0), x1 - x0, y1 - y0, fc=GRAY[hgt], ec=INK, lw=0.6, zorder=3))
+    keep0 = keepout_points(run)
+    px0, py0 = fc.data_per_point(ax)
+    for x0, x1, y0, y1, hgt in lowered:                      # 선반 안, 궤적에서 가장 먼 자리에 새 높이
+        text = f'{hgt:g} m'
+        wd, hd = (0.60 * fs * len(text) + 3.2) * px0, (1.05 * fs + 3.2) * py0
+        spots = [(cx, (y0 + y1) / 2) for cx in np.linspace(x0 + wd / 2, x1 - wd / 2, 25)] if x1 - x0 >= y1 - y0 else \
+                [((x0 + x1) / 2, cy) for cy in np.linspace(y0 + hd / 2, y1 - hd / 2, 25)]
+        cx, cy = max(spots, key=lambda q: round(_clearance_pt(q[0], q[1], wd, hd, keep0, px0, py0), 1))
+        ax.text(cx, cy, text, ha='center', va='center', fontsize=fs, color=INK, zorder=7, gid='lowered')
+    if not added:
+        return
+
+    def to_path(b) -> float:
+        return float(np.hypot(od[:, 1] - (b[0] + b[1]) / 2, od[:, 2] - (b[2] + b[3]) / 2).min())
+    sills = [b for b in added if b[4] <= STEP_MAX_H]
+    targets = [(b, f'barricade {b[4]:g} m') for b in added if b[4] > STEP_MAX_H]
+    if sills:
+        b = min(sills, key=to_path)
+        targets.append((b, f'sill {b[4] * 100:g} cm'))
+    px, py = fc.data_per_point(ax)
+    (xl, xh), (yl, yh) = ax.get_xlim(), ax.get_ylim()
+    centres = np.array([[(b[0] + b[1]) / 2, (b[2] + b[3]) / 2] for b, _ in targets])
+    avoid = [keep0]
+
+    def nearest(cx, cy, lx, ly, wd, hd):                     # 이름표 상자에서 (cx, cy) 에 가장 가까운 점
+        return min(max(cx, lx - wd / 2), lx + wd / 2), min(max(cy, ly - hd / 2), ly + hd / 2)
+    for k, (b, text) in enumerate(targets):
+        cx, cy = centres[k]
+        tw, th, m = 0.56 * fs * len(text), 1.05 * fs, 1.6    # 글자 상자와 여백 (pt)
+        wd, hd = (tw + 2 * m) * px, (th + 2 * m) * py
+        pts = np.vstack(avoid + [np.delete(centres, k, axis=0)])
+        cands = []
+        for r in (3.0, 5.0, 7.0, 9.0, 13.0, 18.0, 24.0, 31.0, 39.0, 48.0):  # 상자 가운데에서 이름표 가까운 변까지 (pt)
+            for j in range(24):
+                a = 2 * math.pi * j / 24
+                lx, ly = cx + math.cos(a) * (r * px + wd / 2), cy + math.sin(a) * (r * py + hd / 2)
+                if xl <= lx - wd / 2 and lx + wd / 2 <= xh and yl <= ly - hd / 2 and ly + hd / 2 <= yh:
+                    # 이음선이 궤적을 가로지르지 않게 — 상자 쪽 끝(궤적이 지나는 곳)에서 5 pt 를 뺀 나머지의 여유
+                    qx, qy = nearest(cx, cy, lx, ly, wd, hd)
+                    n = max(2, int(math.hypot((qx - cx) / px, (qy - cy) / py) / 1.5))
+                    seg = np.column_stack([np.linspace(cx, qx, n), np.linspace(cy, qy, n)])
+                    far = seg[np.hypot((seg[:, 0] - cx) / px, (seg[:, 1] - cy) / py) > 5.0]
+                    lead = 99.0 if not len(far) else float(np.hypot((far[:, None, 0] - avoid[0][None, :, 0]) / px,
+                                                                    (far[:, None, 1] - avoid[0][None, :, 1]) / py).min())
+                    cands.append((r, lx, ly, min(_clearance_pt(lx, ly, wd, hd, pts, px, py), lead + 1.0)))
+        assert cands, f"{run['name']}: 이름표를 둘 자리가 없다 ({text})"
+        ok = [c for c in cands if c[3] >= 4.0]
+        _, lx, ly, _ = min(ok, key=lambda c: (c[0], -c[3])) if ok else max(cands, key=lambda c: c[3])
+        qx, qy = nearest(cx, cy, lx, ly, wd, hd)
+        ax.plot([cx, qx], [cy, qy], color=INK, lw=0.5, solid_capstyle='butt', zorder=10)
+        ax.text(lx, ly, text, ha='center', va='center', fontsize=fs, color=INK, zorder=11, gid='added',
+                bbox=dict(boxstyle='square,pad=0.22', fc='white', ec=INK2, lw=0.4))
+        avoid.append(rect_points(lx - wd / 2, lx + wd / 2, ly - hd / 2, ly + hd / 2, step=min(wd, hd) / 3))
+
+
+def draw_grid(runs: dict, n_cols: int = 3):
+    """공개 맵 아홉 개 — 칸마다 맵 하나. 맵 크기가 달라 칸마다 축척이 다르고, 줄 높이는 그 줄에서 가장 높은 패널에 맞춘다."""
+    W = fc.COL2
+    left, gap_c, right = 0.36, 0.40, 0.08
+    cw = (W - left - right - (n_cols - 1) * gap_c) / n_cols
+    head, ticks, gap_r, top_pad, foot = 0.34, 0.18, 0.10, 0.07, 0.74
+    order = tuple(runs)
+    if any(PUBLIC_ADDED.get(n) or PUBLIC_LOWERED.get(n) for n in order):       # 더한 상자 · 낮춘 선반의 범례 한 줄
+        foot += 0.20
+    size = {n: SCENARIOS[n]['size'] for n in order}
+    hgt = {n: cw * (size[n][1] + 2 * PAD) / (size[n][0] + 2 * PAD) for n in order}
+    rows = [order[k:k + n_cols] for k in range(0, len(order), n_cols)]
+    row_h = [max(hgt[n] for n in r) for r in rows]
+    H = top_pad + sum(head + h for h in row_h) + (len(rows) - 1) * (ticks + gap_r) + ticks + foot
+    fig = plt.figure(figsize=(W, H))
+    top = H - top_pad
+    for k, row in enumerate(rows):
+        y_top = top - head
+        for c, name in enumerate(row):
+            x0 = left + c * (cw + gap_c)
+            ax = fc.axes_in(fig, x0, y_top - hgt[name], cw, hgt[name])
+            draw_map(ax, runs[name], fs=6.0)
+            ax.xaxis.set_major_locator(MultipleLocator(10))
+            ax.yaxis.set_major_locator(MultipleLocator(10))
+            ax.tick_params(labelsize=6.0)
+            mark_added(ax, runs[name])                       # 변형에 더한 상자 (원본에는 없다)
+            fig.text(x0 / W, (y_top + 0.175) / H, name, fontsize=7.0, fontweight='bold', va='bottom')
+            # 높이는 범례의 등급으로 읽는다 — 칸 머리에는 원본의 이름만 (높이까지 적으면 칸 너비를 넘는다)
+            fig.text(x0 / W, (y_top + 0.045) / H, source_title(name), fontsize=6.0, color=INK2, va='bottom')
+            if c == 0:
+                ax.set_ylabel('y (m)', labelpad=2, fontsize=6.5)
+            if k == len(rows) - 1:
+                ax.set_xlabel('x (m)', labelpad=2, fontsize=6.5)
+        top = y_top - row_h[k] - ticks - gap_r
+    # 범례: 궤적 · 표식 한 줄, 높이 두 등급 한 줄
+    flown = any(r['flights'] for r in runs.values())
+    track = [Line2D([], [], color=C_GROUND, lw=1.5, label='driven path (odometry)')]
+    if flown:
+        track += [Line2D([], [], color=C_AIR, lw=1.6, ls=DASH, label='flown segment'),
+                  Line2D([], [], color=C_AIR, lw=0, marker='^', ms=5.4, mec='white', mew=0.7, label='take-off'),
+                  Line2D([], [], color=C_AIR, lw=0, marker='v', ms=5.4, mec='white', mew=0.7, label='landing')]
+    track += [Line2D([], [], color=INK, lw=0, marker='s', ms=4.6, mfc='white', mew=0.9, label='start'),
+              Line2D([], [], color=INK, lw=0, marker='*', ms=8.0, mfc='white', mew=0.8, label='goal')]
+    kw = dict(loc='upper left', borderaxespad=0.0, borderpad=0.0, handlelength=2.2, handletextpad=0.6,
+              columnspacing=1.5, fontsize=6.8)
+    fig.legend(handles=track, bbox_to_anchor=(left / W, (foot - 0.28) / H), ncol=len(track), **kw)
+    boxes = [b for r in runs.values() for b in SCENARIOS[r['name']]['boxes']]
+    all_added = [b for r in runs.values() for b in PUBLIC_ADDED.get(r['name'], [])]
+    all_lowered = [b for r in runs.values() for b in PUBLIC_LOWERED.get(r['name'], [])]
+    low = sorted({b[4] for b in boxes if ADDED_MAX_H <= b[4] <= NO_FLY_H})
+    tall = sorted({b[4] for b in boxes if b[4] > NO_FLY_H})
+    span = lambda v: f'{v[0]:g} m' if len(v) == 1 else f'{v[0]:g}–{v[-1]:g} m'   # noqa: E731
+    heights = [Patch(fc=GRAY[tall[0]], ec='none', label=f'{span(tall)} high — cannot be flown over')]
+    if low:
+        heights.append(Patch(fc=GRAY[low[0]], ec='none', label=f'{span(low)} high — can be flown over (limit {NO_FLY_H:g} m)'))
+    fig.legend(handles=heights, bbox_to_anchor=(left / W, (foot - 0.48) / H), ncol=2, **kw)
+    added = sorted({b[4] for b in all_added}, reverse=True)
+    if added or all_lowered:                                 # 변형에서 더한 상자 · 낮춘 선반 — 한 줄 더
+        how = lambda v: 'can be driven over' if v <= STEP_MAX_H else 'can be flown over'   # noqa: E731
+        size = lambda v: f'{v * 100:g} cm' if v < 0.1 else f'{v:g} m'        # noqa: E731
+        extra = [Patch(fc=GRAY[v], ec=INK, lw=0.6, label=f'added {size(v)} box — {how(v)}') for v in added]
+        extra += [Patch(fc=GRAY[v], ec='none', label=f'rack lowered to {size(v)} — can be flown over')
+                  for v in sorted({b[4] for b in all_lowered})]
+        fig.legend(handles=extra, bbox_to_anchor=(left / W, (foot - 0.68) / H), ncol=len(extra), **kw)
     return fig
 
 
@@ -546,6 +732,42 @@ def main() -> None:
                 report({name: run})
                 panels.append(dict(run=run, planner=planner))
         fc.save(draw_step(panels), 'fig_mixed_maps')
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == 'public':        # 공개 맵 그림 — 원본 · 변형 x 두 방식, 각 1 회차
+        batch = Path(sys.argv[2]) if len(sys.argv) > 2 else PUBLIC_BATCH
+        GRAY.clear()
+        GRAY.update(zip(PUBLIC_HEIGHTS, HEIGHT_GRAYS))
+        panels = []
+        for name in PUBLIC_PAIR:
+            for planner, _ in STEP_PLANNERS:
+                run = load_run(name, first_run(batch, name, planner))
+                print(f'[{planner}] ', end='')
+                report({name: run})
+                panels.append(dict(run=run, planner=planner))
+        fc.save(draw_step(panels), 'fig_public_variant_maps')
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == 'public9':       # 공개 맵 아홉 개를 한 장에
+        batch = Path(sys.argv[2]) if len(sys.argv) > 2 else PUBLIC_BATCH
+        planner = sys.argv[3] if len(sys.argv) > 3 else 'proposed'
+        GRAY.clear()                                         # 두 등급: 날아 넘을 수 있는 높이 / 없는 높이
+        for name in PUBLIC_SET:
+            for b in SCENARIOS[name]['boxes']:
+                GRAY[b[4]] = HEIGHT_GRAYS[0] if b[4] <= NO_FLY_H else HEIGHT_GRAYS[-1]
+        runs = {name: load_run(name, first_run(batch, name, planner)) for name in PUBLIC_SET}
+        report(runs)
+        fc.save(draw_grid(runs), 'fig_public_maps' if planner == 'proposed' else f'fig_public_maps_{planner}')
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == 'public_variants':   # 변형 일곱 개를 한 장에
+        batch = Path(sys.argv[2]) if len(sys.argv) > 2 else PUBLIC_BATCH
+        planner = sys.argv[3] if len(sys.argv) > 3 else 'proposed'
+        GRAY.clear()                                         # 네 등급 (낮은 것부터 밝게): 문턱 · 바리케이드 · 넘을 수 있는 상자 · 벽
+        for name in PUBLIC_VARIANT_SET:
+            for b in SCENARIOS[name]['boxes']:
+                GRAY[b[4]] = STEP_HEIGHT_GRAYS[0 if b[4] <= STEP_MAX_H else 1 if b[4] < ADDED_MAX_H
+                                               else 2 if b[4] <= NO_FLY_H else 3]
+        runs = {name: load_run(name, first_run(batch, name, planner)) for name in PUBLIC_VARIANT_SET}
+        report(runs)
+        fc.save(draw_grid(runs), 'fig_public_variant_grid' if planner == 'proposed' else f'fig_public_variant_grid_{planner}')
         return
     if len(sys.argv) > 1 and sys.argv[1] == 'main':          # 본실험 맵 — 배치의 제안 방식 1 회차
         batch = Path(sys.argv[2]) if len(sys.argv) > 2 else MAIN_BATCH

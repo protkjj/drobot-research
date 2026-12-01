@@ -7,6 +7,11 @@
     python3 benchmark/four_planner_lab/plot_path_3d.py methods <맵> [<맵> ...]
     -> documents/reports/figures/fig_3d_<맵>_methods.{png,pdf}    한 맵에서 제안 방식과 최단거리 하이브리드 (각 1 회차)
 
+    python3 benchmark/four_planner_lab/plot_path_3d.py maps <맵> [<맵> ...]
+    -> documents/reports/figures/fig_3d_<맵>.{png,pdf}            고른 맵만 (제안 방식 1 회차) — 공개 맵 · 턱 높이 사다리
+
+    --batch <폴더> 를 붙이면 그 배치의 기록을 쓴다 (맵별 기본 배치 대신).
+
 위에서 본 그림(plot_scenario_maps.py)과 같은 기록 · 같은 색을 쓴다. 다른 점은 높이가 보인다는 것이다 —
 비행 구간은 기록된 높이(odom 의 z)에, 주행 구간은 바닥에 그린다.
 
@@ -14,8 +19,9 @@
     투영     원근 없는 평행 투영. 왼쪽 앞에서 AZIM 도 돌아 ELEV 도 위에서 내려다본다.
     높이     HEIGHT_X 배로 키워 그린다. 방이 20 m 인데 문턱이 4 cm 라 실제 비율로는 보이지 않는다.
              오른쪽의 눈금자가 실제 1 m 다.
-    벽       방 둘레 벽(3 m)은 그리지 않고 바닥 테두리만 그린다 (그리면 안이 가린다).
-             방 안의 넘을 수 없는 벽(3 m)은 WALL_CUT m 에서 잘라 반투명하게 그리고 그렇게 적는다.
+    벽       방 둘레 벽은 그리지 않고 바닥 테두리만 그린다 (그리면 안이 가린다).
+             방 안의 넘을 수 없는 벽(NO_FLY_H 보다 높은 것 — 3 m, 공개 맵은 2 m)은 WALL_CUT m 에서 잘라 반투명하게 그리고 그렇게 적는다.
+    글자     장애물마다 이름과 높이를 적는다. 공개 맵(PUBLIC_SET)은 벽 스무 개 · 문턱 열 개라 종류마다 하나만 적는다.
     가림     상자에 가린 궤적은 보이지 않는다 (반투명한 벽 뒤는 비쳐 보인다). 점마다 카메라 쪽으로
              광선을 쏘아 그려진 상자에 걸리는지 본다.
 
@@ -35,10 +41,13 @@ import plot_scenario_maps as psm  # noqa: E402
 from fig_common import AXIS, C_AIR, C_GROUND, GRID, INK, INK2  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.patches import Polygon  # noqa: E402
-from scenario_defs import MAIN_SET, MIXED_STEP_SET, SCENARIOS, STEP_SET, WALL_H, WALL_T  # noqa: E402
+from scenario_defs import (MAIN_SET, MIXED_STEP_SET, PUBLIC_SET, PUBLIC_VARIANT_SET, SCENARIOS, STEP_HEIGHT_SET,  # noqa: E402
+                           STEP_SET, WALL_T)
 
 AZIM, ELEV, HEIGHT_X = 12.0, 38.0, 3.0
 WALL_CUT = 1.0            # 넘을 수 없는 벽을 이 높이(m)에서 잘라 그린다
+NO_FLY_H = 1.55           # 이보다 높으면 날아 넘지 못한다 (elevation_layer 의 fly_over_max) — 벽으로 그린다
+BATCH_OVERRIDE: list = []  # --batch 로 준 폴더 (있으면 맵별 기본 배치 대신 쓴다)
 CA, SA = math.cos(math.radians(AZIM)), math.sin(math.radians(AZIM))
 CE, SE = math.cos(math.radians(ELEV)), math.sin(math.radians(ELEV))
 TO_CAMERA = np.array([-CE * SA, -CE * CA, SE / HEIGHT_X])   # 장면에서 카메라 쪽 (실제 높이 단위)
@@ -49,6 +58,12 @@ METHODS = (('proposed', 'proposed'), ('shortest_hybrid', 'shortest hybrid'))
 
 
 def batch_of(name: str) -> Path:
+    if BATCH_OVERRIDE:
+        return BATCH_OVERRIDE[0]
+    if name in PUBLIC_SET + PUBLIC_VARIANT_SET:
+        return psm.PUBLIC_BATCH
+    if name in STEP_HEIGHT_SET:
+        return psm.LADDER_BATCH
     if name in STEP_SET:
         return psm.STEP_BATCH
     if name in MIXED_STEP_SET:
@@ -69,7 +84,7 @@ def depth(x, y):
 
 def drawn_boxes(name: str) -> list[tuple]:
     """(x0, x1, y0, y1, 그리는 높이, 실제 높이, 벽인가) — 벽은 WALL_CUT 에서 자른다."""
-    return [(b[0], b[1], b[2], b[3], min(b[4], WALL_CUT) if b[4] >= WALL_H else b[4], b[4], b[4] >= WALL_H)
+    return [(b[0], b[1], b[2], b[3], min(b[4], WALL_CUT) if b[4] > NO_FLY_H else b[4], b[4], b[4] > NO_FLY_H)
             for b in SCENARIOS[name]['boxes']]
 
 
@@ -96,7 +111,7 @@ def poly(ax, pts3, face, z, ec=EDGE, lw=0.4, alpha=1.0, ls='-'):
 
 def kind_of(name: str, box) -> str:
     h = box[4]
-    if h >= WALL_H:
+    if h > NO_FLY_H:
         return 'wall'
     if h <= 0.05:
         return 'sill'
@@ -115,9 +130,28 @@ def kind_of(name: str, box) -> str:
 
 def box_text(name: str, box) -> str:
     h = box[4]
-    if h >= WALL_H:
+    if h > NO_FLY_H:
         return f'wall {h:g} m (drawn to {WALL_CUT:g} m)'
     return f'{kind_of(name, box)} {h * 100:g} cm' if h < 0.2 else f'{kind_of(name, box)} {h:g} m'
+
+
+def labelled(name: str) -> dict:
+    """공개 맵에서 글자를 적을 상자 {id(상자): 글자} — 종류마다 하나: 목표에 가장 가까운 문턱, 바리케이드, 맨 앞 왼쪽 벽."""
+    s = SCENARIOS[name]
+    out = {}
+    sills = [b for b in s['boxes'] if b[4] <= 0.05]
+    if sills:
+        gx, gy = s['goal']
+        near = min(sills, key=lambda b: math.hypot((b[0] + b[1]) / 2 - gx, (b[2] + b[3]) / 2 - gy))
+        out[id(near)] = f'sill {near[4] * 100:g} cm (in all {len(sills)} doors)'
+    for b in s['boxes']:
+        if 0.05 < b[4] <= NO_FLY_H:
+            out[id(b)] = box_text(name, b)
+    walls = [b for b in s['boxes'] if b[4] > NO_FLY_H]
+    if walls:
+        front = min(walls, key=lambda b: (b[2], b[0]))
+        out[id(front)] = box_text(name, front)
+    return out
 
 
 def draw_room(ax, name: str):
@@ -217,7 +251,9 @@ def label_boxes(ax, name: str, keep: np.ndarray, upp: float) -> None:
         return a0, a0 + tw, b0, b0 + th
 
     for box, (x0, x1, y0, y1, hd, _, _) in zip(SCENARIOS[name]['boxes'], drawn_boxes(name)):
-        text = box_text(name, box)
+        text = labelled(name).get(id(box), '') if name in PUBLIC_SET + PUBLIC_VARIANT_SET else box_text(name, box)
+        if not text:
+            continue
         # 후보: (글자 자리 u, v, 가로 맞춤, 세로 맞춤, 선으로 이을 장애물 쪽 점 — 없으면 None)
         if y1 - y0 < 2.0:                                    # 짧은 것: 옆으로 빼서 적고 선으로 잇는다
             au, av = proj((x0 + x1) / 2, (y0 + y1) / 2, hd)
@@ -270,8 +306,11 @@ def legend_and_note(fig, runs: list[dict], name: str, W: float, H: float, left: 
     fig.legend(handles=handles, loc='lower left', bbox_to_anchor=((left + 0.08) / W, 0.30 / H), ncol=6, columnspacing=1.4,
                handlelength=2.0, handletextpad=0.6, borderaxespad=0.0, borderpad=0.0, fontsize=6.8)
     walls = any(b[6] for b in drawn_boxes(name))
-    note = (f'Parallel projection, heights drawn ×{HEIGHT_X:g}. Room walls ({WALL_H:g} m) not drawn'
-            + (f'; inner walls cut at {WALL_CUT:g} m.' if walls else '.'))
+    if SCENARIOS[name].get('wall', ()) is None:              # 공개 맵 — 둘레 벽도 상자 목록에 있어 같이 그린다
+        note = f'Parallel projection, heights drawn ×{HEIGHT_X:g}. Walls cut at {WALL_CUT:g} m.'
+    else:
+        note = (f'Parallel projection, heights drawn ×{HEIGHT_X:g}. Room walls (3 m) not drawn'
+                + (f'; inner walls cut at {WALL_CUT:g} m.' if walls else '.'))
     fig.text((W - right - 0.05) / W, 0.10 / H, note, fontsize=6.5, color=INK2, ha='right', va='bottom')
 
 
@@ -312,9 +351,19 @@ def load(name: str, planner: str) -> dict:
 
 
 def main() -> None:
+    if '--batch' in sys.argv:
+        k = sys.argv.index('--batch')
+        BATCH_OVERRIDE.append(Path(sys.argv[k + 1]))
+        del sys.argv[k:k + 2]
     if len(sys.argv) > 1 and sys.argv[1] == 'methods':       # 한 맵에서 두 방식
         for name in sys.argv[2:]:
             fc.save(draw(name, [(label, load(name, p)) for p, label in METHODS]), f'fig_3d_{name}_methods')
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == 'maps':          # 고른 맵만 — 제안 방식
+        for name in sys.argv[2:]:
+            run = load(name, 'proposed')
+            print(f"{name}: 비행 {len(run['flights'])} 회 · {run['result']}")
+            fc.save(draw(name, [('', run)]), f'fig_3d_{name}')
         return
     for name in MAIN_SET + STEP_SET + MIXED_STEP_SET:        # 맵마다 한 장 — 제안 방식
         run = load(name, 'proposed')

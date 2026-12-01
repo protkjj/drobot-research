@@ -6,13 +6,19 @@
 치수 근거
     0.04 m 문턱                  로버가 밟고 지나가는 높이 (단차 한계 0.05 m 아래)
     0.10 m 턱                    로버가 못 넘는 높이 (단차 한계 위). 시뮬 로봇은 8 cm 에서 멈춘다
+    0.02 · 0.03 · 0.05 · 0.06 m  턱 높이 사다리 — 한계 아래 둘, 한계와 같은 것, 한계 바로 위 (STEP_LADDER)
     0.2 m 허들 · 1.2 m 통로      구조 로봇 시험장 규격(20 cm 허들, 통로 폭 1.2 m)
     0.5 m 상자·바리케이드        로버(0.15 m)는 못 넘고 비행(1.55 m 이하)으로는 넘는 높이
     3.0 m 벽                     어떤 방식으로도 못 넘는다
+    2.0 m 벽 (공개 맵)          World Collection 의 벽 높이. 천장 2.5 m 에서는 날아 넘지 못한다 (넘을 수 있는 높이 1.55 m)
 
 boxes: (x0, x1, y0, y1, 높이)
+wall:  (두께, 높이) — 방 둘레 벽. 안 적으면 (WALL_T, WALL_H). None 이면 따로 만들지 않는다 (공개 맵 — 둘레 벽이 boxes 에 들어 있다)
 """
 from __future__ import annotations
+
+import json
+from pathlib import Path
 
 WALL_H = 3.0
 WALL_T = 0.1
@@ -20,6 +26,109 @@ SILL_H = 0.04     # 밟고 지나가는 문턱 — 단차 한계(elevation_layer
 CURB_H = 0.10     # 못 넘는 턱 — 단차 한계 위, 주행 가능 높이(rover_traversable_max 0.15 m) 아래
 
 _ROOM = dict(size=(20.0, 6.0), start=(1.0, 3.0), goal=(19.0, 3.0))
+
+
+def _step_room(height, desc):
+    """scn_sill · scn_curb 와 같은 방 · 같은 자리 · 같은 깊이(0.2 m)에 높이만 다른 턱 하나."""
+    return dict(size=(20.0, 10.0), start=(1.0, 2.0), goal=(19.0, 2.0),
+                boxes=[(9.9, 10.1, 0.1, 8.7, height)], desc=desc)
+
+
+# --- 공개 맵: World Collection ---------------------------------------------------------------------
+# 원본: https://github.com/mertgulerx/world-collection (Mert Güler, Apache-2.0, 커밋 b9702a9).
+#       허가서 사본 · 받는 법 · 고른 규칙은 benchmark/world_collection/README.md.
+# 벽 상자와 시작 자세는 benchmark/world_collection/worlds.json 에 있다 (make_worlds_json.py 가 원본 SDF 에서 옮겨 적는다).
+# 고친 것: 좌표를 왼쪽 아래 모서리가 (0, 0) 이 되게 옮겼다. 형상은 원본과 같다. 둘레 벽도 상자 목록에 들어 있어
+#          wall=None 이다 (따로 만들지 않는다). 벽은 2.0 m 라 천장 2.5 m 에서는 날아 넘지 못한다.
+# 출발 · 목표: 원본의 시작 자세 쌍 가운데 지상으로 가는 길이 가장 긴 쌍 (미로는 모서리 칸 → 맞은편 모서리 칸,
+#              창고 RP2 는 입구 S1 → 오른쪽 위 사무실의 안쪽 방 — 이 셋은 우리가 정했다).
+_WC = json.loads((Path(__file__).resolve().parents[1] / 'world_collection' / 'worlds.json').read_text())
+_WC_SCENARIOS = {
+    name: dict(size=tuple(w['size']), wall=None, start=tuple(w['start']), goal=tuple(w['goal']),
+               boxes=[tuple(b) for b in w['boxes']], source=w['world'],
+               desc=f"World Collection {w['world']} — 원본 그대로 (경로 {w['route']})")
+    for name, w in _WC['worlds'].items()}
+
+
+def _door_gaps(walls, y0, y1, x_lo, x_hi):
+    """y0~y1 줄에 놓인 벽 조각들 사이의 틈 [(x0, x1)] — 문. x_lo · x_hi 는 둘레 벽의 안쪽 면."""
+    segs = sorted((b[0], b[1]) for b in walls if abs(b[2] - y0) < 1e-9 and abs(b[3] - y1) < 1e-9)
+    edges = [x_lo] + [v for s in segs for v in s] + [x_hi]
+    return [(round(a, 3), round(b, 3)) for a, b in zip(edges[0::2], edges[1::2]) if b - a > 1e-6]
+
+
+# 변형 scn_wc_sc4_blocked — SC4 (복도 y 5.4~8.4, 폭 3 m. 위아래로 5 x 5 m 방 열 개, 문은 모두 폭 1.2 m, 벽 두께 0.2 m) 에
+# 규칙 둘만 더했다.
+# 규칙 1 — 모든 문에 4 cm 문턱. 문 폭(1.2 m)을 다 채우고 깊이는 벽 두께(0.2 m)와 같다. 문은 복도 벽의 벽 조각 사이 틈에서 구한다.
+_SC4 = _WC_SCENARIOS['scn_wc_sc4']
+_WC_WALL_T = 0.2
+_WC_CORRIDOR = (5.4, 8.4)                       # 복도의 y 범위
+_SC4_SILLS = [(x0, x1, y0, y1, SILL_H)
+              for y0, y1 in ((_WC_CORRIDOR[1], _WC_CORRIDOR[1] + _WC_WALL_T), (_WC_CORRIDOR[0] - _WC_WALL_T, _WC_CORRIDOR[0]))
+              for x0, x1 in _door_gaps(_SC4['boxes'], y0, y1, _WC_WALL_T, _SC4['size'][0] - _WC_WALL_T)]
+assert len(_SC4_SILLS) == 10 and all(abs((b[1] - b[0]) - 1.2) < 1e-9 for b in _SC4_SILLS)
+# 규칙 2 — 복도를 0.5 m 바리케이드로 막는다. 자리는 출발(x 2.1)과 목표 방의 문 가운데(x 18.3)의 중간(x 10.2),
+# 깊이는 벽 두께(0.2 m), 복도 폭을 다 채운다. 이 층에는 돌아갈 길이 없어 (고리 0 개) 지상으로는 목표에 못 간다.
+# 문을 막지 않고 복도를 막은 이유: 문은 폭 1.2 m 라 그 사이를 날아 지나가면 양옆 벽과의 여유가 0.25 m 뿐이다
+# (비행 몸체 반경 0.35 m). 복도(폭 3 m)에서 넘으면 여유가 1.15 m 이고, 목표 방으로 들어갈 때 문턱도 밟게 된다.
+_SC4_BARRICADE_X = round((_SC4['start'][0] + _SC4['goal'][0]) / 2, 3)
+_SC4_BARRICADE = (round(_SC4_BARRICADE_X - _WC_WALL_T / 2, 3), round(_SC4_BARRICADE_X + _WC_WALL_T / 2, 3),
+                  _WC_CORRIDOR[0], _WC_CORRIDOR[1], 0.5)
+
+# 나머지 맵의 변형 — worlds.json 의 variant (없는 맵은 만들지 않는다: SC4 는 위의 것, SC7 은 좁은 통로가 없다). 두 가지다.
+#   scn_wc_<월드>_blocked   상자 둘을 더한다: 통로를 막은 0.5 m 바리케이드(barricade) + 그 뒤의 4 cm 문턱(sill)
+#   scn_wc_rp2_lowered      높이를 바꾼다: 출발-목표 직선이 지나는 선반 셋을 3 m -> 0.5 m (lowered), 사무실의 두 문에 4 cm 문턱(sills).
+#                           창고는 통로가 여럿이라 하나를 막아도 옆 통로로 0.3 m 만 돌면 된다 — 막는 변형은 효과가 없다
+def _variant(name, w):
+    """(변형 이름, 장면, 더한 상자, 낮춘 상자) — worlds.json 의 variant 한 건."""
+    base, v = _WC_SCENARIOS[name], w['variant']
+    if 'lowered' in v:
+        low = {tuple(b[:4]): b[4] for b in v['lowered']}
+        assert sum(1 for b in base['boxes'] if b[:4] in low) == len(low), f'{name}: 낮출 상자가 원본에 없다'
+        added = [tuple(b) for b in v['sills']]
+        boxes = [b[:4] + (low[b[:4]],) if b[:4] in low else b for b in base['boxes']] + added
+        desc = (f"World Collection {w['world']} + 선반 {len(low)} 개를 {v['lowered_from_m']:g} -> {v['lowered'][0][4]:g} m 로 낮춤 "
+                f"+ 문 {len(added)} 개에 4 cm 문턱")
+        return f'{name}_lowered', dict(base, boxes=boxes, desc=desc), added, [tuple(b) for b in v['lowered']]
+    added = [tuple(v['sill']), tuple(v['barricade'])]
+    desc = f"World Collection {w['world']} + 통로를 막은 0.5 m 바리케이드 + 그 뒤의 4 cm 문턱"
+    return f'{name}_blocked', dict(base, boxes=base['boxes'] + added, desc=desc), added, []
+
+
+_WC_VARIANT_LIST = [(name,) + _variant(name, w) for name, w in _WC['worlds'].items() if w.get('variant')]
+_WC_VARIANTS = {v: s for _, v, s, _, _ in _WC_VARIANT_LIST}
+
+
+# 설계한 두 맵 (2026-12-01 저녁) — 공개 맵의 배치를 가져와 높이 · 크기를 바꾼 것. 규칙으로 놓은 변형이 아니다.
+# '꼭 날아야 하는 곳에서만 난다' 로 보이는 까닭은 제안 방식에게 비행 한 번이 주행 약 60 m 값이기 때문이다 (가중치 0.39 / 0.20 / 0.41).
+# 벽을 넘어 아끼는 길이 그보다 길면 막히지 않아도 난다 — 그것을 보는 맵과, 낮은 블록을 밟고 지나가는 맵이다.
+#   scn_wc_sc8_x15_low   SC8(지그재그 복도)을 1.5 배로 키우고 복도 사이의 벽을 0.5 m 로 낮춘 것.
+#                        원본 크기에서는 벽 하나를 넘어 아끼는 길이 52 m 라 벽을 낮춰도 128 m 를 달린다 (플래너만 확인).
+#                        1.5 배면 79 m 라 제안 방식이 두 번 넘는다: 8.22 Wh · 204 s. 로버 only 는 187 m 를 달려 5.71 Wh · 623 s,
+#                        최단거리는 네 번 넘어 15.49 Wh · 191 s, 드론 only 는 29.80 Wh · 105 s — 네 방식이 모두 갈린다 (플래너만)
+#   scn_wc_sc7b_steps    SC7b(블록 90 개)의 1.2 m 블록을 4 cm 로 낮춘 것 — 계획으로는 돌아가지 않고 밟고 지나간다 (턱 4 번).
+#                        Gazebo 에서는 넓은 판에 비스듬히 올라서며 가장자리마다 선다 (108 s 계획에 197~241 s) — 본실험에 쓰지 않는다
+def _inner(b, size, edge=0.35):
+    """둘레 벽이 아닌 상자인가 — 맵 가장자리에서 edge 안쪽에만 놓인 상자는 둘레 벽이다."""
+    return not (b[1] <= edge or b[0] >= size[0] - edge or b[3] <= edge or b[2] >= size[1] - edge)
+
+
+_SC8, _SC7B = _WC_SCENARIOS['scn_wc_sc8'], _WC_SCENARIOS['scn_wc_sc7b']
+_SC8_K, _SC8_LOW_H, _SC7_STEP_H = 1.5, 0.5, SILL_H
+_k = lambda v: round(v * _SC8_K, 4)                                   # noqa: E731
+_WC_DESIGNED = {
+    'scn_wc_sc8_x15_low': dict(
+        size=(_k(_SC8['size'][0]), _k(_SC8['size'][1])), wall=None,
+        start=(_k(_SC8['start'][0]), _k(_SC8['start'][1])), goal=(_k(_SC8['goal'][0]), _k(_SC8['goal'][1])),
+        boxes=[(_k(b[0]), _k(b[1]), _k(b[2]), _k(b[3]), _SC8_LOW_H if _inner(b, _SC8['size']) else b[4]) for b in _SC8['boxes']],
+        source=_SC8['source'], desc='World Collection SC8 을 1.5 배로 + 복도 사이의 벽을 0.5 m 로 — 골라서 날아 넘는 맵'),
+    'scn_wc_sc7b_steps': dict(
+        _SC7B, boxes=[b[:4] + (_SC7_STEP_H,) if abs(b[4] - 1.2) < 1e-9 else b for b in _SC7B['boxes']],
+        desc='World Collection SC7b + 1.2 m 블록 90 개를 4 cm 로 — 밟고 지나가는 맵'),
+}
+assert sum(1 for b in _WC_DESIGNED['scn_wc_sc8_x15_low']['boxes'] if b[4] == _SC8_LOW_H) == sum(
+    1 for b in _SC8['boxes'] if _inner(b, _SC8['size'])) > 0
+assert sum(1 for b in _WC_DESIGNED['scn_wc_sc7b_steps']['boxes'] if b[4] == _SC7_STEP_H) == 90
 
 SCENARIOS = {
     # 장애물 없음 — 기준선. 지상 방식은 모두 같아야 한다.
@@ -106,6 +215,31 @@ SCENARIOS = {
                                   (9.9, 10.1, 8.7, 9.9, SILL_H),
                                   (14.5, 15.5, 0.1, 9.9, 0.5)],
                            desc='10 cm 단(통로에 4 cm 문턱) + 막힌 0.5 m 바리케이드 — 밟고 · 돌고 · 난다'),
+
+    # --- 2026-12-01 추가: 턱 높이 사다리 ------------------------------------------------------
+    # scn_sill(4 cm) · scn_curb(10 cm) 와 같은 방 · 같은 자리 · 같은 깊이에서 턱의 높이만 바꾼 네 맵.
+    # 밟고 올라서는 값(에너지 세트의 step_over 표)은 높이마다 다르고, 단차 한계(0.05 m)를 넘으면
+    # 밟고 지나가지 않는다 — 그 둘을 높이 순서대로 보인다 (STEP_LADDER: 2 · 3 · 4 · 5 · 6 · 10 cm).
+    #   2 · 3 cm   한계 아래. 밟고 지나간다
+    #   5 cm       한계와 같다. 플래너는 밟고 지나가는 길을 낸다. Gazebo 에서는 카메라가 잰 높이가
+    #              한계에 걸쳐 턱 앞에서 한 번 설 수 있다 (RUN.md 5 절 표) — 이 맵은 그 경계를 보는 맵이다
+    #   6 cm       한계 바로 위. 시뮬 로봇은 곧장 몰면 7 cm 까지 넘지만 플래너는 밟지 않고 돌아간다
+    'scn_step_2cm': _step_room(0.02, '2 cm 문턱 (깊이 0.2 m), 통로가 멀다 — 밟고 지나간다'),
+    'scn_step_3cm': _step_room(0.03, '3 cm 문턱 (깊이 0.2 m), 통로가 멀다 — 밟고 지나간다'),
+    'scn_step_5cm': _step_room(0.05, '5 cm 문턱 (깊이 0.2 m, 단차 한계와 같다), 통로가 멀다 — 밟고 지나간다'),
+    'scn_step_6cm': _step_room(0.06, '6 cm 턱 (깊이 0.2 m, 단차 한계 바로 위), 통로가 멀다 — 못 넘어 돌아간다'),
+
+    # --- 2026-12-01 추가: 공개 맵 — World Collection 의 월드 아홉 개 (원본 그대로) 와 SC4 의 변형 하나 ---
+    # 위 _WC_SCENARIOS 참고. 변형은 SC4 에 규칙 둘(모든 문에 문턱 · 복도에 바리케이드)을 더한 것이다.
+    **_WC_SCENARIOS,
+    'scn_wc_sc4_blocked': dict(_SC4, boxes=list(_SC4['boxes']) + _SC4_SILLS + [_SC4_BARRICADE],
+                               desc='World Collection SC4 + 모든 문에 4 cm 문턱 + 복도를 막은 0.5 m 바리케이드'),
+    # 나머지 맵의 변형 — 좁은 통로가 경로에 있는 맵마다 상자 둘 (worlds.json 의 variant, make_worlds_json.py 의 규칙):
+    # 경로 한가운데의 좁은 통로를 막은 0.5 m 바리케이드, 그 뒤(경로의 3/4 쯤)의 좁은 통로에 놓은 4 cm 문턱.
+    # 창고 RP2 만 높이를 바꾼 변형이다 (scn_wc_rp2_lowered — 선반 셋을 0.5 m 로, 사무실 문 둘에 문턱).
+    **_WC_VARIANTS,
+    # 설계한 두 맵 — 골라서 날아 넘는 맵(SC8 을 1.5 배로 + 낮은 벽)과 밟고 지나가는 맵(SC7b 의 블록을 4 cm 로). 위 _WC_DESIGNED
+    **_WC_DESIGNED,
 }
 
 
@@ -145,14 +279,39 @@ STEP_SET = ('scn_sill', 'scn_curb')
 # 오프라인 Python 모델에는 넣지 않는다 (단차 규칙이 없어 10 cm 단도 넘는 것으로 계산한다).
 MIXED_STEP_SET = ('scn_mixed_step',)
 
+# 턱 높이 사다리 (2026-12-01) — 턱 두 맵의 사이와 아래를 채운 네 맵. 같은 이유로 오프라인 Python 모델에는 넣지 않는다.
+STEP_HEIGHT_SET = ('scn_step_2cm', 'scn_step_3cm', 'scn_step_5cm', 'scn_step_6cm')
+# 높이 순서로 늘어놓은 여섯 맵: 2 · 3 · 4 · 5 · 6 · 10 cm. 표 · 그림의 순서다.
+STEP_LADDER = ('scn_step_2cm', 'scn_step_3cm', 'scn_sill', 'scn_step_5cm', 'scn_step_6cm', 'scn_curb')
+
+# 공개 맵 (2026-12-01) — World Collection 의 월드 아홉 개를 원본 그대로 옮긴 것. 순서가 표 · 그림의 순서다.
+PUBLIC_SET = tuple(_WC_SCENARIOS)
+# 문턱 · 바리케이드를 더한 변형 — SC4 (문마다 문턱 + 복도 바리케이드) 와, 좁은 통로가 경로에 있는 나머지 맵 (상자 둘씩).
+# 원본과 짝지어 본다 (PUBLIC_PAIRS). 블록 들판 SC7a · SC7b 는 변형이 없다.
+PUBLIC_VARIANT_SET = ('scn_wc_sc4_blocked',) + tuple(_WC_VARIANTS)
+# 공개 맵의 배치로 설계한 맵 (규칙으로 놓은 변형이 아니다) — 골라서 날아 넘는 맵 · 밟고 지나가는 맵
+PUBLIC_DESIGNED_SET = tuple(_WC_DESIGNED)
+PUBLIC_PAIR = ('scn_wc_sc4', 'scn_wc_sc4_blocked')
+PUBLIC_PAIRS = (PUBLIC_PAIR,) + tuple((name, v) for name, v, _, _, _ in _WC_VARIANT_LIST)
+# 변형마다: 원본에 더한 상자(문턱 · 바리케이드) / 높이를 낮춘 상자(새 높이로) — 그림이 이것으로 표시를 단다
+PUBLIC_ADDED = {'scn_wc_sc4_blocked': _SC4_SILLS + [_SC4_BARRICADE], **{v: a for _, v, _, a, _ in _WC_VARIANT_LIST}}
+PUBLIC_LOWERED = {'scn_wc_sc4_blocked': [], **{v: lo for _, v, _, _, lo in _WC_VARIANT_LIST}}
+# 공개 맵은 오프라인 Python 모델에 넣지 않는다 — 둘레 벽이 그 모델의 것(두께 0.1 m 의 직사각형)과 다르고 변형에는 문턱이 있다.
+
 # 처음 만든 여섯 맵. scn_short_detour · scn_mixed 는 본실험에서 뺐다 — 최단거리 방식의 선택이
 # 격자 탐색 오차에 걸리는 '경계' 맵이다 (documents/reports 의 결과 보고서 5 절). 11-29 의 오프라인
 # 비교와 Gazebo 1회 실행 기록·그림은 이 여섯 맵의 것이다.
 FIRST_SET = ('scn_open', 'scn_short_detour', 'scn_blocked', 'scn_mixed', 'scn_loop', 'scn_tall')
 
 
-def wall_boxes(size):
+def wall_boxes(size, t=WALL_T, height=WALL_H):
     """방 둘레 벽 네 개 (x0, x1, y0, y1, 높이)."""
     w, h = size
-    return [(0.0, w, 0.0, WALL_T, WALL_H), (0.0, w, h - WALL_T, h, WALL_H),
-            (0.0, WALL_T, 0.0, h, WALL_H), (w - WALL_T, w, 0.0, h, WALL_H)]
+    return [(0.0, w, 0.0, t, height), (0.0, w, h - t, h, height),
+            (0.0, t, 0.0, h, height), (w - t, w, 0.0, h, height)]
+
+
+def walls_of(s):
+    """맵 정의 s 의 둘레 벽 — s['wall'] = (두께, 높이) 가 있으면 그 값으로, None 이면 없다 (boxes 에 들어 있다)."""
+    wall = s.get('wall', (WALL_T, WALL_H))
+    return [] if wall is None else wall_boxes(s['size'], *wall)
