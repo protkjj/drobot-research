@@ -496,7 +496,7 @@ def draw_grid(runs: dict, n_cols: int = 3):
     W = fc.COL2
     left, gap_c, right = 0.36, 0.40, 0.08
     cw = (W - left - right - (n_cols - 1) * gap_c) / n_cols
-    head, ticks, gap_r, top_pad, foot = 0.34, 0.18, 0.10, 0.07, 0.62
+    head, ticks, gap_r, top_pad, foot = 0.34, 0.18, 0.10, 0.07, 0.74
     order = tuple(runs)
     size = {n: SCENARIOS[n]['size'] for n in order}
     hgt = {n: cw * (size[n][1] + 2 * PAD) / (size[n][0] + 2 * PAD) for n in order}
@@ -515,7 +515,12 @@ def draw_grid(runs: dict, n_cols: int = 3):
             ax.yaxis.set_major_locator(MultipleLocator(10))
             ax.tick_params(labelsize=6.0)
             fig.text(x0 / W, (y_top + 0.175) / H, name, fontsize=7.0, fontweight='bold', va='bottom')
-            fig.text(x0 / W, (y_top + 0.045) / H, describe(name), fontsize=6.0, color=INK2, va='bottom')
+            # 높이는 범례의 두 등급으로 읽는다 — 칸 머리에는 원본의 이름만 (높이까지 적으면 칸 너비를 넘는다)
+            fig.text(x0 / W, (y_top + 0.045) / H, describe(name).split(':')[0], fontsize=6.0, color=INK2, va='bottom')
+            if c == 0:
+                ax.set_ylabel('y (m)', labelpad=2, fontsize=6.5)
+            if k == len(rows) - 1:
+                ax.set_xlabel('x (m)', labelpad=2, fontsize=6.5)
         top = y_top - row_h[k] - ticks - gap_r
     # 범례: 궤적 · 표식 한 줄, 높이 두 등급 한 줄
     flown = any(r['flights'] for r in runs.values())
@@ -528,14 +533,14 @@ def draw_grid(runs: dict, n_cols: int = 3):
               Line2D([], [], color=INK, lw=0, marker='*', ms=8.0, mfc='white', mew=0.8, label='goal')]
     kw = dict(loc='upper left', borderaxespad=0.0, borderpad=0.0, handlelength=2.2, handletextpad=0.6,
               columnspacing=1.5, fontsize=6.8)
-    fig.legend(handles=track, bbox_to_anchor=(left / W, (foot - 0.16) / H), ncol=len(track), **kw)
+    fig.legend(handles=track, bbox_to_anchor=(left / W, (foot - 0.28) / H), ncol=len(track), **kw)
     low = sorted({b[4] for r in runs.values() for b in SCENARIOS[r['name']]['boxes'] if b[4] <= NO_FLY_H})
     tall = sorted({b[4] for r in runs.values() for b in SCENARIOS[r['name']]['boxes'] if b[4] > NO_FLY_H})
     span = lambda v: f'{v[0]:g} m' if len(v) == 1 else f'{v[0]:g}–{v[-1]:g} m'   # noqa: E731
     heights = [Patch(fc=HEIGHT_GRAYS[-1], ec='none', label=f'{span(tall)} high — cannot be flown over')]
     if low:
         heights.append(Patch(fc=HEIGHT_GRAYS[0], ec='none', label=f'{span(low)} high — can be flown over (limit {NO_FLY_H:g} m)'))
-    fig.legend(handles=heights, bbox_to_anchor=(left / W, (foot - 0.36) / H), ncol=2, **kw)
+    fig.legend(handles=heights, bbox_to_anchor=(left / W, (foot - 0.48) / H), ncol=2, **kw)
     return fig
 
 

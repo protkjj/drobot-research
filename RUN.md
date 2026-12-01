@@ -923,18 +923,22 @@ World Collection (Mert Güler, Apache-2.0, 커밋 `b9702a9`) 을 가져왔다. �
   로버 only 는 길이 없고, 제안 방식은 바리케이드만 날아 넘은 뒤 목표 방의 문턱을 밟고 들어간다. 최단거리도 같은 방법이다 (경로만 0.5 m 짧다) —
   이 층에는 돌아갈 길이 없어 '우회냐 비행이냐' 를 가르는 장면이 없다.
 
-**launch 가 큰 맵에서 하는 일 둘**
+**launch 가 공개 맵에서 하는 일 셋**
 
 - **전역 지도를 키운다.** nav2 파일의 전역 지도는 30 × 20 m (원점 (-2, -2)) 로 고정이다. 정답 높이맵이 그것을 1 m 여유로 덮지 못하면
   덮게 키운다 — `[INFO] 전역 지도 30 x 20 -> 34 x 25 m (…)` 가 찍힌다. 우리가 만든 맵은 모두 들어가므로 바뀌지 않는다
   (`test_param_consistency.py` 가 맵마다 본다). `tools/planner_methods.sh` 도 같은 규칙이다.
 - **`planner_timeout:=<초>`** — 계획 한 번에 쓸 수 있는 시간. 안 주면 nav2 파일의 2 s. `scn_wc_sc8` 은 첫 계획이 2.0~3.9 s,
   `scn_wc_rp2` 의 드론 only 는 2.0 s 라 2 s 로는 길을 내지 못한다. 공개 맵은 8 s 로 돌린다.
+- **`controller_lookahead:=<m>`** — 컨트롤러(DWB)가 한 번에 보는 경로의 길이. 앞쪽(`FollowPath.forward_prune_distance`)과
+  지나온 쪽(`prune_distance`)을 같은 값으로 덮어쓴다. 안 주면 둘 다 2.0 m (DWB 기본값, 기존 실험과 같다).
+  공개 맵은 1.2 m 로 돌린다. 이유는 아래 '벽 끝을 U 자로 도는 자리'.
 
 ```bash
 # 하나 돌려 보기
 DROBOT_ENERGY=estimated_v1 DROBOT_FLIGHT_BACKEND=gz_multicopter \
-  DROBOT_LAUNCH_ARGS="use_prior_map:=true slam:=false global_sensors:=false planner_timeout:=8.0" ./sync.sh run scn_wc_sc4_blocked
+  DROBOT_LAUNCH_ARGS="use_prior_map:=true slam:=false global_sensors:=false planner_timeout:=8.0 controller_lookahead:=1.2" \
+  ./sync.sh run scn_wc_sc4_blocked
 
 # 플래너만 (컨테이너 안, 시뮬이 꺼져 있을 때)
 WORLDS="scn_wc_sc4 scn_wc_sc4_blocked scn_wc_sc8 scn_wc_sc2a scn_wc_sc3 scn_wc_maze_perfect scn_wc_maze_braid50 scn_wc_sc7a scn_wc_sc7b scn_wc_rp2" \
@@ -943,7 +947,93 @@ WORLDS="scn_wc_sc4 scn_wc_sc4_blocked scn_wc_sc8 scn_wc_sc2a scn_wc_sc3 scn_wc_m
 
 `scn_wc_sc8` 은 지상 경로가 128 m 라 한 번에 7 분쯤 걸린다 — 배치에는 `--run-timeout 700` 을 준다.
 
-**Gazebo 확인** — 이 맵들을 Gazebo 로 돌린 결과는 아직 없다 (플래너만 돌렸다). 확인 실행을 하면 여기에 적는다.
+**벽 끝을 U 자로 도는 자리에서 서던 문제** (2026-12-01, 인자는 코드 `60b1ffe` · `d30e722`)
+
+첫 확인 실행(기본 설정)에서 `scn_wc_maze_perfect` · 제안 방식이 68 s 에 (11.7, 18.0) 에서 서서 705 s 시간 초과가 났다.
+경로는 0.2 m 두께의 벽 끝을 돌아 반대쪽으로 내려가는 U 자였다. 계획은 정상이고 (벽에서 0.9 m, 2 Hz 로 계속 같은 경로) 지역 지도의 그 길도
+비어 있었는데, 컨트롤러가 전진 0 · 회전 ±0.04 rad/s 를 냈다. '진전 실패 → 지역 지도 지우기 → 뒤로 물러나기' 가 18 번 되풀이됐다.
+
+- 서 있을 때 DWB 가 매긴 궤적 점수를 받아 보면 (`/evaluation`): 819 개 가운데 합법 419 개, 가장 낮은 점수가 서 있는 궤적이다.
+  어느 속도로 나아가도 점수가 같거나 높다.
+- DWB 는 로봇에서 2 m(직선) 안의 경로 끝을 지역 목표로 삼고, 궤적 끝에서 그 점까지의 격자 거리(GoalDist)를 점수에 넣는다.
+  U 자 경로에서는 그 끝이 벽 건너편(오른쪽 뒤)에 놓인다. 경로를 따라 벽 끝 위로 올라가면 그 거리가 늘고 (43 → 52 칸),
+  경로를 벗어나 곧장 가려 하면 PathDist · PathAlign 이 더 는다. 서 있는 것이 최솟값이다. 왼쪽 회전은 Oscillation 이 막고 있었다.
+- 보는 길이를 줄이면 지역 목표가 늘 경로의 바로 앞에 있어 나아갈수록 거리가 준다. 같은 맵 · 같은 방식이 1.0 m 에서 99.1 s,
+  1.2 m 에서 88.8 s 에 도착했다 (둘 다 멈춤 · 진전 실패 0 건).
+- **1.2 m 를 쓴다.** 1.0 m 는 느려진다 — 궤적이 내다보는 거리(1.5 s × 0.4 m/s = 0.6 m)에 PathAlign 의 앞점 0.5 m 를 더한 1.1 m 가
+  보는 길이를 넘어, 빠른 궤적일수록 점수가 나빠진다. 변형 맵의 직선 구간이 0.39 → 0.31 m/s 로 느려졌고 (전체 76.7 → 87.2 s),
+  미로의 전진 명령 평균은 1.0 m 에서 0.34, 1.2 m 에서 0.38 m/s 였다.
+- **지나온 쪽 길이도 같이 줄여야 한다.** 앞쪽만 1.2 m 로 줄였더니 `scn_wc_sc8` · 제안 방식이 195 s (128 m 중 50 m) 에 중단됐다 —
+  `Resulting plan has 0 poses in it` 가 되풀이됐다. 이 맵은 계획 한 번에 약 3 s 가 걸려 (매번 30 만 노드) 경로가 올 때는 로봇이
+  그 시작보다 1.2 m 쯤 앞에 있다. DWB 는 받은 경로에서 로봇과 `prune_distance`(2.0) 안에 있는 첫 점부터, 로봇에서 1.2 m 보다 멀어지는
+  첫 점 앞까지를 쓰는데, 첫 점이 이미 1.2 m 밖이라 쓸 점이 남지 않는다. 둘을 같은 값으로 줄이자 339.3 s 에 도착했다 (복구 동작 0).
+- nav2 파일의 값은 2.0 그대로 두었다 — 기존 360 회와 같은 컨트롤러로 남겨 두려는 것이다. 우리가 만든 맵에는 얇은 벽을 도는 U 자가 없어
+  이 문제가 드러나지 않았다. 기본값을 바꾸려면 기존 맵을 다시 확인해야 한다.
+
+**Gazebo 확인 실행** (2026-12-01, 조건마다 1 회, 3-G 의 설정 + `planner_timeout:=8.0 controller_lookahead:=1.2`, `--run-timeout 700`)
+
+원본 아홉 맵 × 제안 · 드론 only, 변형 × 네 방식. 반복이 없는 확인이다 — 평균이 아니라 한 번의 값이다.
+
+| 맵 | 제안 — 계획 | 제안 — 실행 | 멈춤 · 복구 | 드론 only — 계획 | 드론 only — 실행 | 비행 중 벽까지 · 최고 높이 | 계획 한 번 (가장 긴 것) |
+|---|---|---|---|---|---|---|---|
+| `scn_wc_sc4` | 0.60 Wh · 65 s | 0.58 Wh · 62 s · 19.1 m | 없음 | 13.42 Wh · 47 s | 13.60 Wh · 63 s | 0.36 m · 0.85 m | 0.35 s |
+| `scn_wc_sc8` | 3.92 Wh · 428 s | 3.88 Wh · 339 s · 127.0 m | 없음 | 72.26 Wh · 254 s | 72.93 Wh · 273 s | 0.34 m · 0.85 m | 3.39 s |
+| `scn_wc_sc2a` | 0.87 Wh · 95 s | 0.86 Wh · 82 s · 28.2 m | 없음 | 18.75 Wh · 66 s | 18.89 Wh · 82 s | 0.35 m · 0.85 m | 0.85 s |
+| `scn_wc_sc3` | 0.63 Wh · 68 s | 0.62 Wh · 62 s · 20.2 m | 없음 | 14.29 Wh · 50 s | 14.38 Wh · 66 s | 1.47 m · 0.85 m | 0.20 s |
+| `scn_wc_maze_perfect` | 0.98 Wh · 106 s | 0.94 Wh · 89 s · 30.7 m | 없음 | 18.65 Wh · 65 s | 19.05 Wh · 82 s | **0.28 m (벽에 닿았다)** · 0.85 m | 0.74 s |
+| `scn_wc_maze_braid50` | 0.92 Wh · 100 s | 0.90 Wh · 87 s · 29.4 m | 없음 | 18.92 Wh · 66 s | 19.04 Wh · 83 s | 0.32 m · 0.85 m | 0.45 s |
+| `scn_wc_sc7a` | 1.05 Wh · 114 s | 1.04 Wh · 98 s · 34.1 m | 없음 | 21.35 Wh · 75 s | 21.57 Wh · 93 s | 0.32 m · 0.85 m | 1.62 s |
+| `scn_wc_sc7b` | 1.05 Wh · 115 s | 1.03 Wh · 100 s · 33.8 m | 없음 | 21.00 Wh · 73 s | 21.09 Wh · 95 s | 1.90 m · 1.85 m | 1.48 s |
+| `scn_wc_rp2` | 1.59 Wh · 174 s | 1.58 Wh · 146 s · 51.9 m | 없음 | 32.27 Wh · 113 s | 32.34 Wh · 133 s | 0.41 m · 0.85 m | 2.51 s |
+
+'멈춤 · 복구' 는 3 s 넘게 선 구간 · 진전 실패 · 복구 동작이다. '벽까지' 는 떠 있는 동안 그 높이로 넘을 수 없는 장애물까지 몸체 중심의 최소 거리다.
+
+- **제안 방식은 아홉 맵 모두 도착했고 한 번도 날지 않았다.** 멈춤 · 복구 동작이 없다. 에너지는 계획보다 0.6~3.9 % 적고,
+  시간은 계획보다 짧다 (계획은 지상 속도를 0.3 m/s 로 잡고 실제는 0.38 m/s 쯤이다 — `scn_wc_sc8` 은 428 s 계획에 339 s).
+- **드론 only 도 아홉 맵 모두 도착했다.** 에너지는 계획과 0.2~2.1 % 안이고 시간은 16~21 s 더 걸린다 (변신 · 이착륙). 착지 오차는 0.01 m 이하다.
+  좁은 곳에서는 벽에 0.28~0.36 m 까지 붙고, **`scn_wc_maze_perfect` 에서는 벽에 닿았다** (요가 16.6° 돌아갔다, 도착은 했다).
+  `scn_wc_sc7b` 에서는 1.2 m 블록 위를 1.85 m 높이로 날았다 — 0.85 m 를 넘는 높이의 물리 비행은 이것이 처음이다.
+- **제안 방식은 드론 only 보다 94.7~95.7 % 덜 쓴다** (아홉 맵 합 11.4 Wh 대 232.9 Wh). 시간은 짧은 맵에서는 비슷하고
+  (−4 ~ +7 s), 긴 맵에서는 드론 only 가 빠르다 (`scn_wc_rp2` +13 s, `scn_wc_sc8` +67 s).
+- **계획 시간**: `scn_wc_sc8` 의 제안 방식은 165 번 계획 가운데 49 번이 2 s 를 넘었다 (가장 긴 것 3.4 s, 중앙값 0.8 s — 목표에 가까워지면 짧아진다).
+  `scn_wc_rp2` 의 드론 only 는 2.5 s. 나머지는 1.7 s 아래다. 계획 제한 시간이 2 s 면 이 두 맵은 돌지 못한다.
+
+변형 `scn_wc_sc4_blocked` × 네 방식:
+
+| 방식 | 결과 | 시간 · 에너지 · 비행 | 지나간 법 |
+|---|---|---|---|
+| 제안 | 도착 | 76.5 s · 3.909 Wh · 1 회 | 바리케이드만 날아 넘고 (복도 가운데, 벽까지 1.42 m) 목표 방의 문턱을 밟고 들어갔다. 복구 동작 없음 |
+| 로버 only | 중단 | 33.7 s 에 중단 | 길이 없다 |
+| 드론 only | 도착 | 63.3 s · 13.571 Wh · 1 회 | 전 구간 비행. 폭 1.2 m 문을 날아 지날 때 벽까지 0.36 m |
+| 최단거리 하이브리드 | 도착 | 119.4 s · 3.939 Wh · 1 회 | 제안 방식과 같은 방법. 벽에 붙어 달리다 문 앞에서 30 s 섰다 (궤적 없음 2 회 · 진전 실패 1 회) |
+
+- 제안 방식은 드론 only 보다 71 % 덜 썼고 최단거리와는 1 % 안이다. 이 층에는 돌아갈 길이 없어 둘을 가르는 장면이 없다.
+- 문턱은 문 가운데를 직각에서 5~8° 어긋나게 넘었다 (몸체 중심 4.0 cm). 비스듬히 넘는 것은 여기서 처음 돌려 본 것이다.
+- 최단거리 방식은 문 앞에서 선 시간이 실행마다 달랐다 (아래 ① ② ③ 에서 2.5 · 0.3 · 30.4 s) — 벽에서 0.33 m 로 붙는 경로를 컨트롤러가
+  따라가기 어려워서다 (본실험 `scn_tall` 에서도 본 것이다).
+
+이 표에 이르기까지 네 번 돌렸다 (모두 실험 머신의 `benchmark/results/batch/public_*check*_20261201`).
+
+| 묶음 | 컨트롤러가 보는 길이 | 돌린 것 | 결과 |
+|---|---|---|---|
+| ① `public_variant_check` · `public_check` (코드 `4ec56f6`) | 기본 2.0 m | 변형 4 회 + 원본 7 회 | 10 회는 정상, `scn_wc_maze_perfect` · 제안이 68 s 에 서서 시간 초과 → 중단 |
+| ② `…check2` (`60b1ffe`) | 앞쪽 1.0 m | 변형 4 회 | 도착하지만 느리다 (제안 76.7 → 87.2 s) → 중단 |
+| ③ `…check3` (`2006c70`) | 앞쪽 1.2 m | 변형 4 회 + 원본 18 회 | 20 회 도착. `scn_wc_sc8` · 제안이 195 s 에 중단 (변형의 로버 only 중단은 길이 없는 것) |
+| ④ `public_check4` (`d30e722` 의 코드, 커밋 전) | 앞뒤 1.2 m | `scn_wc_sc8` · 미로 · 변형 × 제안 | 3 회 모두 도착 |
+
+위 표는 ③ 이고, `scn_wc_sc8` 의 제안 방식만 ④ 다. ③ 의 나머지 맵은 계획이 1.7 s 안에 끝나 지나온 쪽 길이가 결과에 걸리지 않는다
+(④ 의 미로 88.9 s · 변형 77.1 s 가 ③ 의 89.0 s · 76.5 s 와 0.6 s 안이다).
+
+```bash
+ARGS="use_prior_map:=true slam:=false global_sensors:=false planner_timeout:=8.0 controller_lookahead:=1.2"
+python3 tools/run_batch.py --worlds scn_wc_sc4_blocked --planners proposed rover_only drone_only shortest_hybrid \
+    --energy estimated_v1 --repeats 1 --run-timeout 700 --flight-backend gz_multicopter --launch-args "$ARGS" \
+    --out benchmark/results/batch/public_variant_check3_20261201
+python3 tools/run_batch.py --worlds scn_wc_sc4 scn_wc_sc2a scn_wc_sc3 scn_wc_maze_perfect scn_wc_maze_braid50 \
+    scn_wc_sc7a scn_wc_sc7b scn_wc_rp2 scn_wc_sc8 --planners proposed drone_only \
+    --energy estimated_v1 --repeats 1 --run-timeout 700 --flight-backend gz_multicopter --launch-args "$ARGS" \
+    --out benchmark/results/batch/public_check3_20261201
+```
 
 **한계**
 
@@ -951,6 +1041,8 @@ WORLDS="scn_wc_sc4 scn_wc_sc4_blocked scn_wc_sc8 scn_wc_sc2a scn_wc_sc3 scn_wc_m
 - 벽을 넘을 수 있다고 가정한 계산(천장 3.5 m)은 플래너만 돌린 것이고 Gazebo 에서 그 높이로 날아 본 적은 없다 (`README.md`).
 - 미로 두 개와 `RP2` 는 규칙 없이 고른 것이고, 미로의 출발 · 목표는 우리가 정했다.
 - 시뮬 로봇은 v0 형상이다. 1.2 m 문과 통로를 지나는 것은 v0 의 폭(0.39 m)으로 본 것이다.
+- Gazebo 실행은 조건마다 한 번이고, 원본 맵의 로버 only · 최단거리는 돌리지 않았다. 반복한 배치는 아직 없다.
+- 공개 맵은 컨트롤러가 보는 길이를 1.2 m 로 줄여 돌린다. 우리 맵의 실험(기본 2.0 m)과 컨트롤러 설정이 다르다.
 
 ---
 
@@ -1222,6 +1314,7 @@ docker exec drobot_ros2 bash -c 'ps -eo pid,lstart,cmd | grep "[g]z sim"'   # �
 | A | 턱을 넘으면 로봇이 30 s 씩 선다. 넘는 동안 몸체가 기울어도 (2 cm 문턱 ±4.9°, 4 cm ±10°) TF 는 EKF two_d_mode 라 그걸 모른다 → 그동안의 카메라 점이 앞쪽 바닥을 −0.19 ~ +0.17 m 로 옮긴다. 높이 통계는 쌓이기만 해서 그 칸들이 지역 지도에서 '거칠다 · 높다' 로 막히고, 카메라가 다시 못 보는 0.83 m 안의 칸은 복구가 지도를 지울 때까지 남는다. 복구의 후진이 뒷바퀴를 턱에 다시 올려 한 번 더 선다 | **수정** (2026-11-30, `level_gate`) — 기울어 있는 동안의 센서 점을 버린다. 4 cm 문턱: 126.6 s (정지 47 %) → 53.5 s (정지 0 %). 3-H |
 | A | 단차 한계가 5 cm 인데 2.7 cm 턱부터 막힌다 — 3x3 평면 경사가 수직 턱 h 를 atan(h / 0.1 m) 로 읽는다 (REQUIREMENTS_TRACE F-1) | **수정** (2026-11-30, `traversability.step_span`) — 축간 거리 안에서 5 cm 이하만 오르는 곳에는 경사 규칙을 적용하지 않는다. 플래너 단독: 2 · 4 · 5 cm 문턱은 곧장, 6 · 10 cm 는 우회. 3-H |
 | B | 5~15 cm 턱을 돌아가는 경로가 턱 끝에 바짝 붙어 로봇이 거기 낀다 (10 cm 턱: 185 s 시간 초과). 그런 칸은 등급이 fly_over 인데 높이는 주행 가능 높이(0.15 m) 아래라, 높이만 보는 경로 여유 지도에서 장애물이 아니었다 | **수정** (2026-11-30, `ProblemSpec::groundObstacle`) — 우회·하이브리드에서는 등급도 본다. 10 cm 턱 68.0 s, 6 cm 턱 67.8 s (정지 0 %) |
+| B | 경로가 얇은 벽 끝을 U 자로 돌면 컨트롤러(DWB)가 제자리에 선다 — 2 m 앞의 경로 끝(지역 목표)이 벽 건너편에 놓여, 경로를 따라갈수록 거기까지의 거리가 는다 (`scn_wc_maze_perfect`: 68 s 에 서서 705 s 시간 초과) | **피해 가는 인자** (2026-12-01, `controller_lookahead:=1.2`) — 88.8 s 에 도착. 기본값(2.0 m)은 그대로다. 3-I |
 | A | 한계와 같은 5 cm 턱 앞에서 한 번 선다 (26 s, 전체 93 s) — 카메라가 잰 높이가 한계에 걸쳐 지역 지도에서 막혔다 풀린다. 축간 거리보다 깊은 단(깊이 1 m)도 4 cm 에서 단 위에 26 s 선다 (전체 96 s) — 단 위에 수평으로 서면 TF 가 그 높이를 몰라 앞쪽 바닥을 4 cm 낮게 잰다 | 미수정. 턱 맵은 4 cm · 깊이 0.2 m 로 잡았다 (3-H) |
 | 공동 | `scn_*` 월드에는 Gazebo IMU 시스템이 없어 `/imu` 가 나오지 않는다 (EKF 는 `/odom` 만으로 돈다) | 관찰. `level_gate` 는 그래서 `/odom` 의 자세에서 기울기를 읽는다 |
 | C | 물리 비행에서 Nav2 가 로봇이 목표 위에 오는 순간(아직 떠 있다) 성공을 낸다 → 기록이 착륙 전에 끝나고 그 비행의 에너지가 0 으로 매겨졌다 | **수정** (2026-11-30) — record_run 이 지상 모드로 돌아올 때까지 기록한다 (3 절) |
