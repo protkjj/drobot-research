@@ -149,35 +149,36 @@ source install/setup.bash
 
 **설계**: 6 × 10 m 맵에 직육면체 장애물 1개를 **왼쪽으로 치우치게** 배치 (중심 (2, 5), 4 × 3 m, 높이 가변). start = (2, 0), goal = (2, 10) 직선이 박스를 정면 관통하도록 설계 — 어떤 플래너든 "비행 or 우회" 결정에 직면. 비대칭 배치로 우회 거리가 늘어나 비행과의 에너지 비교가 의미있는 영역으로 들어옴.
 
-장애물 높이만 CLI로 변경 (`--height`) → Rover (≤0.15 m) / Flyover (0.15–2 m) / Impass (>2 m) regime sweep.
+장애물 높이만 CLI로 변경 (`--height`) → Rover (≤0.15 m) / Flyover (0.15–1.55 m) / Impass (>1.55 m) regime sweep.
+(저장해 둔 `base_map_h1.8.npz` 는 Flyover 상한이 2.0 m 이던 때 만든 것이라 Flyover 로 들어 있다. 지금 다시 만들면 Impass 다.)
 
 ### 생성
 
 ```bash
 # 기본 (높이 0.5 m → base_map_h0.5)
-python3 src/drobot_hybrid_planner/scripts/test_maps.py
+python3 benchmark/test_maps/test_maps.py
 
 # 높이 sweep
-python3 src/drobot_hybrid_planner/scripts/test_maps.py --height 0.3
-python3 src/drobot_hybrid_planner/scripts/test_maps.py --height 1.0
+python3 benchmark/test_maps/test_maps.py --height 0.3
+python3 benchmark/test_maps/test_maps.py --height 1.0
 
 # 옵션
-python3 src/drobot_hybrid_planner/scripts/test_maps.py --help
+python3 benchmark/test_maps/test_maps.py --help
 ```
 
 | 출력 | 위치 | 용도 |
 |------|------|------|
-| `<name>.npz` | `src/drobot_hybrid_planner/scripts/maps/` | height / class / cost map + start/goal — RRT\* 입력 |
-| `<name>.png` | `src/drobot_hybrid_planner/scripts/maps/` | 디버깅용 2-panel 시각화 |
+| `<name>.npz` | `benchmark/test_maps/maps/` | height / class / cost map + start/goal — RRT\* 입력 |
+| `<name>.png` | `benchmark/test_maps/maps/` | 디버깅용 2-panel 시각화 |
 | `<name>.sdf` | `src/drobot_description/worlds/` | Gazebo 월드 — launch가 자동 탐지 |
 
-높이 임계값과 셀 해상도는 `src/drobot_costmap_2_5d/config/elevation_params.yaml` 에서 로드 (단일 진실 출처).
+높이 임계값은 `src/drobot_costmap_2_5d/config/elevation_params.yaml` 에서 로드 (단일 진실 출처). 셀 해상도는 costmap 과 같은 0.05 m.
 
 ## 실행
 
 ```bash
 # 1) 테스트 맵 생성 (위 '테스트 맵' 참고)
-python3 src/drobot_hybrid_planner/scripts/test_maps.py --height 0.5
+python3 benchmark/test_maps/test_maps.py --height 0.5
 
 # 2) 빌드
 colcon build --packages-select drobot_description drobot_bringup
