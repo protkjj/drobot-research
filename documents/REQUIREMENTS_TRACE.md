@@ -49,7 +49,7 @@
 | S-6 | ⑥-1 컨트롤러 DWB vs MPPI — "계획서 = MPPI 확정" | `RotationShimController` + `DWBLocalPlanner` | 🔴 | 첫 시뮬 자산 커밋(`29ee27a`)부터 DWB. MPPI 는 구현된 적이 없고 바꾼 사유도 없다. 전복·코너 교착이 전부 DWB 에서 나왔다. 설정 주석의 "MPPI 가 …" 는 2026-11-20 에 실제(DWB) 로 고쳤다. **MPPI 를 시도하기로 결정** ([D-1](#5-결정-필요))<br>**2026-12-01 — 교착 하나 더**: 공개 맵(미로)에서 경로가 얇은 벽 끝을 U 자로 도는 자리에 선다 (68 s 에 서서 705 s 시간 초과). DWB 가 2 m 앞의 경로 끝을 지역 목표로 삼는데 그 점이 벽 건너편에 놓여, 경로를 따라갈수록 거기까지의 거리가 늘어 서 있는 것이 최솟값이 된다. launch 인자 `controller_lookahead:=1.2` 로 피한다 (기본값 2.0 은 그대로 — 기존 실험의 컨트롤러를 바꾸지 않았다). RUN.md 3-I |
 | S-7 | ⑥-2 elevation_layer 를 local 에도 | 넣었다 | ✅ | `updateOrigin()` 구현 후 복귀 (`94c0e41`) |
 | S-8 | ⑦ grid_map vs 자체 구현 | 자체 높이 격자 | ✅ | grid_map 의존 없음 |
-| S-9 | ⑧ 런치 — sim/real, mapping/localization 분리, use_sim_time | sim + mapping 만. use_sim_time 처리됨 | 🟡 | real·localization 구성 없음. 월드별 출발점(`spawn_positions.yaml`)을 launch 가 읽지 않고 (2.0, 1.0) 고정. nogap·narrow 는 yaml 에 항목도 없다 (같은 출발점이라 지금은 문제없음) |
+| S-9 | ⑧ 런치 — sim/real, mapping/localization 분리, use_sim_time | sim + mapping 만. use_sim_time 처리됨 | 🟡 | real·localization 구성 없음. 시뮬은 `slam:=false` (map→odom 항등, Gazebo 정답 위치)로 돈다. 월드별 출발 · 목표는 읽는다 (P-G8, 2026-11-29) |
 
 ---
 
@@ -62,7 +62,7 @@
 | T-1 | `map → odom` — slam_toolbox | slam_toolbox | ✅ | |
 | T-2 | `odom → base_link` — robot_localization | `odom → base_footprint` | 🟡 | 규약 개정으로 해소 ([D-4](#5-결정-필요)). EKF 주기도 사양 30 Hz → 현재 50 Hz 이고, 50 Hz 를 못 맞춘다 (1 회 251 ms, 2026-10-05). [D-9](#5-결정-필요) |
 | T-3 | `base_link → 센서` — URDF 정적 | URDF | ✅ | |
-| T-4 | "비행 중 map→odom 정지, 착륙 후 재보정" | mode_manager 가 `/slam_toolbox/pause_new_measurements` + EKF `/set_pose` 호출 | 🟡 | C 트랙 구현. 운동학 재생 기준으로만 확인 |
+| T-4 | "비행 중 map→odom 정지, 착륙 후 재보정" | mode_manager 가 `/slam_toolbox/pause_new_measurements` + EKF `/set_pose` 호출 | 🟡 | C 트랙 구현. 착륙 뒤 재설정은 계획값이 아니라 그때의 /odom 측정 자세로 (4f3e498 — 변신 중 몸체가 6° 돌아 카메라가 벽을 기울여 찍던 것). 운동학 재생 · 물리 비행 모두에서 확인. SLAM 정지 · 재개는 시뮬이 `slam:=false` 라 본실험에서 쓰이지 않는다 |
 | T-5 | 계획·costmap·제어는 map 기준 | 전환점 거리 비교를 TF(map) 로 | ✅ | `mode_switch_executor`, `mode_manager` 둘 다 |
 
 ### 2-2. 토픽·QoS (규약 ②)
@@ -143,7 +143,7 @@
 | P-B11 | 계획 시간 | 🔴 | Gazebo 없이 planner_server 만: nogap + derived 1.517 s (206,324 노드). **Gazebo·RViz 와 같이 돌리면 출발점→목표 계획이 2 s 도 6 s 도 넘었다** (2026-11-20 실행, 32~35 만 노드에서 시간 초과, 경로 0 개 — 로봇은 Nav2 복구 동작으로만 움직였다). 상자 앞에서 출발하면 10~11 만 노드·약 2 s 로 나왔다. 원인 추정: CPU 부하로 노드 확장 속도가 절반 이하 + 바닥 오차(F-6)로 0.9 m 고도 후보가 생겨 비행 상태가 1.5 배. `prune_air_levels` 추가(아래) — 재확인 필요. 그 실행에서 timeout 을 임시로 6.0 s 로 올렸다(커밋 안 함) |
 | P-B12 | (2026-11-20) 고도 후보 가지치기 | 🟡 | `prune_air_levels: true` — 더 낮은 후보로 이미 넘을 수 있는 높이에는 후보를 만들지 않는다. 0.5 m 상자 + 바닥 오차 맵에서 후보 3 개(0.8·0.9·1.3) → 1 개(0.8), 고르는 고도는 같다. 1.0 m 장애물 후보는 남는다. 장애물 위를 낮게 날 때 ground effect(+15 %) 때문에 더 높이 나는 편이 싼 드문 경우는 놓친다 — B 트랙 탐색 동작 변경이라 공유 필요. 계획 로그에 `고도 후보 N개 (…)` 를 찍는다. 테스트 2 개 |
 | P-B9 | `scripts/test_maps.py` 가 `elevation_params.yaml` 을 읽는다 | 🔴 | **지금 실행이 안 된다.** yaml 최상위 키를 `elevation_costmap_layer` 로 찾는데 실제는 `elevation_layer` 다 (`KeyError`). 월드를 다시 생성하려면 먼저 고쳐야 한다. 고치면 `fly_over_max` 1.2 로 분류가 바뀐다 |
-| P-B8 | 착륙 지점 | 🟡 | 장애물 끝(y 7.0) 보다 1.8 m 뒤 (y 8.775). 원인 미확인 |
+| P-B8 | 착륙 지점 | ✅ | **해소 (2026-12-02 확인)** — 예전에는 장애물 끝(y 7.0) 보다 1.8 m 뒤 (y 8.775). 지금 base_map_h0.5_nogap (2,1)→(2,10) 플래너 단독: default · estimated_v1 이륙 y 3.575 · 착륙 y 7.425 (상자 y 4.0~7.0 의 앞뒤 0.43 m — 이착륙 여유 0.45 m, 칸 중심), derived 이륙 y 3.025 · 착륙 y 7.875 (0.88 m 뒤). derived 가 조금 더 나는 것은 비행 1 m(0.78)가 장애물 옆 주행 1 m(0.80 + 경로 여유 비용)보다 싸서다 |
 
 ### 에너지 모델 값 (energy_params)
 
@@ -157,10 +157,10 @@
 
 | ID | 사양 | 상태 | 비고 |
 |---|---|---|---|
-| P-C1 | 구독 → 정지 확인 → **PX4 이착륙** → SLAM 재개 | 🟡 | PX4 대신 `backend: sim` (Gazebo set_pose 운동학 재생). "비행 시뮬레이션" 이 아니다 (backends.py 경고) |
+| P-C1 | 구독 → 정지 확인 → **PX4 이착륙** → SLAM 재개 | 🟡 | PX4 대신 Gazebo. 기본은 `backend: sim` (set_pose 운동학 재생), `backend:=gz_multicopter` 면 가상 로터로 실제로 난다 (P-D3, 2 차 본실험 설정). 이륙점 정지(STOPPING) · 공중 경로 추종 · 착륙 방향 · 착륙 뒤 측정 자세로 위치추정 재설정 (2026-11-29). PX4 백엔드는 골격만 |
 | P-C2 | mode_switch_params 값 | 🟡 | 사양 6 개 값 일치. **단 이 파일은 2026-11-20 전까지 적용되지 않았다** — 노드 이름이 `drobot_mode_manager` 라 yaml 최상위 키(`mode_manager`)와 달라 `--params-file` 이 통째로 무시되고 코드 기본값만 쓰였다. 기본값이 yaml 과 같아 드러나지 않았다. 노드 이름을 `mode_manager` 로 고쳤다 |
 | P-C3 | 테스트 | ✅ | pytest 26 개 통과 |
-| P-C4 | 전 사이클 | 🟡 | GROUND→TAKING_OFF→FLYING→LANDING→GROUND, 착륙 오차 17 cm (C 트랙 기록) |
+| P-C4 | 전 사이클 | ✅ | GROUND→STOPPING→TAKING_OFF→FLYING→LANDING→GROUND. 2 차 본실험 물리 비행 150 회 모두 착지 오차 0.01 m (본실험 결과.md). 예전 기록은 착륙 오차 17 cm (C 트랙, 운동학 재생) |
 
 ### drobot_energy_model (C)
 
@@ -174,7 +174,7 @@
 |---|---|---|---|
 | P-D1 | URDF·meshes·worlds·rviz | ✅ | nogap·narrow 월드 추가 (10/5) |
 | P-D2 | CMake install | 🟡 | `maps/` 가 설치 목록에 없었다 (수정이 stash 에만 있었다). 2026-11-20 에 커밋했다. 깨끗한 클론에서 재확인 필요 (AC-10) |
-| P-D3 | (비행에 필요) 프로펠러 링크·추력 플러그인 | ⬜ | 링크 16 개에 rotor/prop 없음 |
+| P-D3 | (비행에 필요) 프로펠러 링크·추력 플러그인 | ✅ | 가상 로터 4 개 (`rotors.xacro`, 828d065 hwkwon) — `MulticopterMotorModel` × 4 + `MulticopterVelocityControl`, 보이지 않게 몸체에 고정. mode_manager `backend:=gz_multicopter` 로 물리 비행 (documents/FLIGHT_SIM_PLAN.md). 2 차 본실험의 비행 150 회가 이것으로 돌았다 |
 | P-D4 | (2026-11-20) prior map | ✅ | `tools/sdf_to_heightmap.py` 로 월드 SDF 에서 만든다 (충돌 상자 윗면, 겹치면 최댓값). 예전 생성 도구는 커밋된 적이 없었다. 다시 만들면서 찾은 것: ① nogap·narrow — 상자가 벽을 덮어써 벽 240·120 칸이 0.5 m 였다 (prior 칸이라 LiDAR 254 도 200 으로 내려갔다) ② base_map 6 종 — `.npz` 에서 만들어 SDF 보다 위쪽 벽이 한 줄 두꺼웠다 ③ 벤치마크 월드 6 종은 prior map 이 아예 없어 `use_prior_map:=true` 여도 센서만으로 돌았다. 14 개 전부 다시 만들었고 `test_prior_maps.py` 가 월드와 같은지 검사한다 |
 | P-D5 | 오프라인 벤치마크 격자 ↔ Gazebo 월드 | 🟡 | 장애물 높이는 14 개 월드 전부 칸 단위로 같다. 벽만 오프라인 쪽이 한 칸(5 cm) 두껍다 (맵마다 116~1,492 칸, 전부 3.0 m vs 0 m). 오프라인 통로가 Gazebo 보다 5 cm 좁다 — AC-4 비교 때 감안할 것 |
 | P-D6 | 표시 원판 | ✅ | nogap·narrow 만 4 cm 로 남아 있던 것을 2 mm 로 (팀원 0e7fa88 과 같게) |
@@ -191,7 +191,7 @@
 | P-G5 | EKF frequency 30, base_link_frame base_link | 🔴 | 50 Hz, base_footprint. T-2 |
 | P-G6 | SLAM max_laser_range 8.0, loop_closure true | 🟡 | 12.0, `do_loop_closing: false`. 사유 미확인 — [D-8](#5-결정-필요) |
 | P-G7 | ros_gz_bridge | ✅ | Q-1 |
-| P-G8 | spawn_positions.yaml | 🟡 | 파일은 있으나 launch 가 안 읽는다. S-9 |
+| P-G8 | spawn_positions.yaml | ✅ | launch 가 월드별 출발 · 목표를 읽는다 (7edad20, 2026-11-29 — 출발 방향은 목표 쪽, `spawn_x` 등 인자로 덮어쓸 수 있다). 월드 검사(`test_worlds.py`)가 모든 월드의 출발 · 목표가 있고 열린 바닥인지 본다 |
 | P-G9 | BT 복구에서 global costmap 통째 삭제 금지 | ✅ | (사양 외) 10/5 수정, 병합 후 유지 확인 |
 
 ### drobot_experiments (C)
