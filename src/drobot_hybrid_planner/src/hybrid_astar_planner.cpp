@@ -293,6 +293,9 @@ void HybridAStarPlanner::configure(
   // 거리 목적에도 여유 페널티를 더하는가 (energy_model.hpp 의 Objective 주석).
   // energy 목적에는 상관없다.
   energy_.setDistanceClearance(getB(node, p + "distance_clearance", false));
+  // 그때는 비행 구간에도 같은 여유를 붙인다 — 경로 전체에 (ProblemParams::air_clearance).
+  spec_params_.air_clearance =
+    energy_.objective() == Objective::Distance && energy_.distanceClearance();
 
   // 지형 소스 — 등급은 ElevationLayer 자체 격자에서, 충돌은 master 에서 읽는다
   // (LayerTerrainSource, COST_HEIGHT_CONTRACT.md 의 (b-0)).
@@ -749,6 +752,9 @@ bool HybridAStarPlanner::segmentCost(
     a.z - spec_->terrain(amx, amy), b.z - spec_->terrain(bmx, bmy));
 
   out = energy_.airMoveHorizontal(d, clr);
+  if (spec_params_.air_clearance) {   // 탐색의 공중 간선과 같은 규칙 (ProblemParams::air_clearance)
+    out.clearance_penalty = spec_->segmentClearancePenalty(a.x, a.y, b.x, b.y);
+  }
   return true;
 }
 

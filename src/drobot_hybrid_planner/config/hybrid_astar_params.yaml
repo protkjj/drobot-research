@@ -48,8 +48,9 @@ planner_server:
       # 모르는 값이면 플래너가 설정 단계에서 멈춘다.
       objective: "energy"
       # distance 에도 경로 여유 비용(clearance_weight)을 더하는가. 더할 때는 energy 의 '평지 1 m 비용'으로 나눠
-      # 미터로 바꾼다 — 벽에서 떨어지려고 더 도는 거리가 energy 와 같다. false 면 최소 여유 제약만 걸려 최단 경로가
-      # 모퉁이를 스친다. energy 목적에는 상관없다.
+      # 미터로 바꾼다 — 벽에서 떨어지려고 더 도는 거리가 energy 와 같다. 비행 구간에도 같은 평면 여유를 붙인다
+      # (주행에만 붙이면 복도 위를 날아 버린다). false 면 최소 여유 제약만 걸려 최단 경로가 모퉁이를 스친다.
+      # energy 목적에는 상관없다.
       distance_clearance: false
 
       # ===== 지형을 어디서 읽나 (COST_HEIGHT_CONTRACT.md) =====
