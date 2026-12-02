@@ -207,6 +207,7 @@ void HybridAStarPlanner::configure(
   start_relax_radius_ = getD(node, p + "start_relax_radius", start_relax_radius_);
   goal_tolerance_ = getD(node, p + "goal_tolerance", goal_tolerance_);
   log_alternative_ = getB(node, p + "log_alternative", log_alternative_);
+  heuristic_map_ = getB(node, p + "heuristic_map", heuristic_map_);
   alternative_timeout_ = getD(node, p + "alternative_timeout", alternative_timeout_);
   failure_dump_dir_ = getS(node, p + "failure_dump_dir", failure_dump_dir_);
   failure_dump_max_ = getI(node, p + "failure_dump_max", failure_dump_max_);
@@ -552,7 +553,9 @@ HybridAStarPlanner::SearchResult HybridAStarPlanner::search(
         g[nidx] = new_g;
         g_acc[nidx] = new_acc;
         parent[nidx] = {top.s, top.flew};
-        open.push({new_g + spec_->heuristic(e.next, goal), counter++, e.next, nflew});
+        const double hn = spec_->heuristic(e.next, goal);
+        if (!std::isfinite(hn)) {continue;}   // 목표에 닿을 수 없는 칸 (하한 지도)
+        open.push({new_g + hn, counter++, e.next, nflew});
       }
     }
   }
@@ -1053,6 +1056,16 @@ nav_msgs::msg::Path HybridAStarPlanner::createPlan(
   }
 
   const auto t0 = steady_clock::now();
+  // 장애물을 아는 하한 지도 (ProblemSpec::buildHeuristicMap 주석, P-B11).
+  // 목표 칸이 정해진 뒤에 만든다.
+  if (heuristic_map_) {
+    const auto th = steady_clock::now();
+    spec_->buildHeuristicMap(s_goal);
+    heuristic_map_ms_ = duration_cast<duration<double>>(steady_clock::now() - th).count() * 1e3;
+  } else {
+    spec_->clearHeuristicMap();
+    heuristic_map_ms_ = 0.0;
+  }
   const SearchResult r = search(s_start, s_goal, cancel_checker);
 
   if (!r.found) {
@@ -1100,12 +1113,17 @@ nav_msgs::msg::Path HybridAStarPlanner::createPlan(
     logger_,
     "경로 생성: C=%.4f (E=%.3fWh T=%.1fs 전환=%d 여유비용=%.3f) | %zu 노드 확장, %zu 점, %.3fs | "
     "고도 후보 %s | 시작 뒤처짐 %.2f m, 앞 %zu 점 잘라냄 | "
-    "지상 %.2f m (%.3fWh) 비행 %.2f m (%.3fWh) 수직 %.2f m 전환에너지 %.3fWh 턱 %d 회 (%.4fWh)",
+    "지상 %.2f m (%.3fWh) 비행 %.2f m (%.3fWh) 수직 %.2f m 전환에너지 %.3fWh 턱 %d 회 (%.4fWh) | "
+    "하한 지도 %s · 격자 C %.4f",
     final_cost, final_acc.eTotal(), final_acc.time_s, final_acc.nSwitches(),
     final_acc.clearance_penalty,
     r.n_expanded, wps.size(), elapsed, levelsText(spec_->airLevels()).c_str(), lag_m, trimmed,
     final_acc.dist_ground, final_acc.e_ground, final_acc.dist_air, final_acc.eAir(),
-    final_acc.dist_vert, final_acc.e_switch, final_acc.n_step, final_acc.e_step);
+    final_acc.dist_vert, final_acc.e_switch, final_acc.n_step, final_acc.e_step,
+    heuristic_map_ ? (std::to_string(static_cast<int>(heuristic_map_ms_ + 0.5)) + " ms (칸 판정 " +
+    std::to_string(static_cast<int>(spec_->heuristicCellsMs() + 0.5)) + " ms" +
+    (spec_->heuristicReused() ? ", 재사용)" : ")")).c_str() : "끔",
+    r.cost);
 
   // 탐색은 timeout 안에 끝나도 후처리가 늦으면 전체가 제약을 넘는다.
   // 조용히 넘어가면 실시간성 위반을 놓치므로 경고를 남긴다.

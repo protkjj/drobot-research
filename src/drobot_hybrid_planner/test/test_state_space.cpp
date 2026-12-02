@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <queue>
 #include <set>
@@ -286,6 +287,119 @@ TEST_F(StateSpaceTest, DroneOnlyFliesAcrossAndLands)
     seen.begin(), seen.end(),
     [](const auto & k) {return std::get<0>(k) == kWallX && std::get<2>(k) == GROUND;});
   EXPECT_FALSE(landed_on_obstacle);
+}
+
+// ---------------------------------------------------------------------------
+// 장애물을 아는 하한 지도 (buildHeuristicMap, P-B11) — 최적성의 조건과 속도 이득의 근거
+// ---------------------------------------------------------------------------
+TEST_F(StateSpaceTest, HeuristicMapIsConsistentOnEveryEdge)
+{
+  // 닿는 모든 상태 · 모든 간선에서 h(s) <= c(s, s') + h(s') — 이게 깨지면 A* 가 최적해를 놓친다.
+  // 지상 · 비행이 섞이는 하이브리드와 비행만 하는 드론 only 둘 다 (단가가 다르다).
+  for (const Modal modal : {Modal::Hybrid, Modal::DroneOnly}) {
+    ProblemSpec spec = makeSpec(modal);
+    const State goal{kNx - 3, kMidY, GROUND, 0};
+    spec.buildHeuristicMap(goal);
+    ASSERT_TRUE(spec.hasHeuristicMap());
+    EXPECT_NEAR(spec.heuristic(goal, goal), 0.0, 1e-9);
+
+    std::vector<ProblemSpec::Edge> out;
+    size_t checked = 0;
+    for (const auto & k : reachable(spec, State{1, kMidY, GROUND, 0})) {
+      const State s{std::get<0>(k), std::get<1>(k), std::get<2>(k), std::get<3>(k)};
+      const double hs = spec.heuristic(s, goal);
+      if (!std::isfinite(hs)) {continue;}
+      spec.neighbors(s, out);
+      for (const auto & e : out) {
+        const double hn = spec.heuristic(e.next, goal);
+        EXPECT_LE(hs, model_.cost(e.acc) + hn + 1e-6)
+          << "간선 (" << s.mx << "," << s.my << "," << int(s.mode) << ") -> (" << e.next.mx << ","
+          << e.next.my << "," << int(e.next.mode) << ")";
+        ++checked;
+      }
+    }
+    EXPECT_GT(checked, 1000u) << "검사한 간선이 너무 적다";
+  }
+}
+
+TEST_F(StateSpaceTest, HeuristicMapKnowsWalls)
+{
+  // 넘을 수 없는 벽(LETHAL, 위쪽 두 칸만 열림)을 사이에 두면 옥타일보다 훨씬 커야 한다 —
+  // 이 차이만큼 탐색이 벽 앞을 덜 펼친다.
+  for (unsigned int my = 0; my + 2 < kNy; ++my) {
+    costmap_->setCost(kWallX, my, nav2_costmap_2d::LETHAL_OBSTACLE);
+  }
+  for (unsigned int my = kNy - 2; my < kNy; ++my) {
+    costmap_->setCost(kWallX, my, kCostFree);
+                                                                                            }
+  ProblemSpec spec = makeSpec(Modal::Hybrid);
+  const State goal{kWallX + 5, 2, GROUND, 0};
+  const State start{kWallX - 5, 2, GROUND, 0};
+  const double octile = spec.heuristic(start, goal);   // 지도 없이
+  spec.buildHeuristicMap(goal);
+  const double mapped = spec.heuristic(start, goal);
+  EXPECT_GT(mapped, 2.0 * octile) << "벽을 돌아 위쪽 틈으로 가는 길이 직선의 두 배를 넘는다";
+  EXPECT_TRUE(std::isfinite(mapped));
+}
+
+TEST_F(StateSpaceTest, HeuristicMapChargesTakeoffWhereFlightIsUnavoidable)
+{
+  // 하이브리드: fly_over 벽이 좌우를 완전히 가른다 → 왼쪽 지상에서 목표까지는 반드시 날아야 한다.
+  // 두 층 지도는 그 하한에 가장 싼 이착륙 비용을 넣는다 (한 층 지도는 0 으로 봤다).
+  // 벽 오른쪽은 넣지 않는다.
+  ProblemSpec spec = makeSpec(Modal::Hybrid);
+  const State goal{kNx - 3, kMidY, GROUND, 0};
+  spec.buildHeuristicMap(goal);
+  double hop = std::numeric_limits<double>::infinity();
+  double to = hop, land = hop;
+  for (double z : spec.airLevels()) {
+    to = std::min(to, model_.cost(model_.takeoff(z)));
+    land = std::min(land, model_.cost(model_.landing(z)));
+  }
+  hop = to + land;
+  EXPECT_GE(spec.heuristic(State{1, kMidY, GROUND, 0}, goal), 0.99 * hop)
+    << "왼쪽: 이착륙이 하한에 있어야 한다";
+  EXPECT_LT(spec.heuristic(State{kWallX + 2, kMidY, GROUND, 0}, goal), hop)
+    << "오른쪽: 날 필요가 없다";
+  // 공중 상태는 목표 칸에 내려앉아야 하므로 착륙 비용만큼은 남는다
+  const int lv = lowestUsableLevel(spec, kNx - 3, kMidY);
+  ASSERT_GE(lv, 0);
+  EXPECT_GE(spec.heuristic(State{kNx - 3, kMidY, AIR, static_cast<uint8_t>(lv)}, goal),
+    0.99 * land);
+}
+
+TEST_F(StateSpaceTest, HeuristicMapIsReusedOnlyWhenInputsMatch)
+{
+  // 같은 목표 · 같은 지도면 Dijkstra 를 건너뛰고, 목표나 지도가 바뀌면 다시 만든다.
+  ProblemSpec spec = makeSpec(Modal::Hybrid);
+  const State goal{kNx - 3, kMidY, GROUND, 0};
+  spec.buildHeuristicMap(goal);
+  EXPECT_FALSE(spec.heuristicReused());
+  const double h1 = spec.heuristic(State{1, kMidY, GROUND, 0}, goal);
+  spec.buildHeuristicMap(goal);
+  EXPECT_TRUE(spec.heuristicReused()) << "입력이 같으면 재사용";
+  EXPECT_DOUBLE_EQ(spec.heuristic(State{1, kMidY, GROUND, 0}, goal), h1);
+  const State goal2{kNx - 4, kMidY, GROUND, 0};
+  spec.buildHeuristicMap(goal2);
+  EXPECT_FALSE(spec.heuristicReused()) << "목표가 바뀌면 다시 만든다";
+  // 지도가 바뀌면 (벽 한 칸을 넘을 수 없게) 다시 만든다
+  costmap_->setCost(kWallX, kMidY, nav2_costmap_2d::LETHAL_OBSTACLE);
+  spec.buildHeuristicMap(goal2);
+  EXPECT_FALSE(spec.heuristicReused()) << "칸 성질이 바뀌면 다시 만든다";
+}
+
+TEST_F(StateSpaceTest, HeuristicMapMarksUnreachableCells)
+{
+  // 로버 우회 modal: fly_over 벽이 좌우를 완전히 가른다 → 왼쪽은 목표에 닿을 수 없다(무한대).
+  ProblemSpec spec = makeSpec(Modal::RoverDetour);
+  const State goal{kNx - 3, kMidY, GROUND, 0};
+  spec.buildHeuristicMap(goal);
+  EXPECT_FALSE(std::isfinite(spec.heuristic(State{1, kMidY, GROUND, 0}, goal)));
+  EXPECT_TRUE(std::isfinite(spec.heuristic(State{kWallX + 2, kMidY, GROUND, 0}, goal)));
+  // 하이브리드면 날아 넘을 수 있어 유한하다
+  ProblemSpec hy = makeSpec(Modal::Hybrid);
+  hy.buildHeuristicMap(goal);
+  EXPECT_TRUE(std::isfinite(hy.heuristic(State{1, kMidY, GROUND, 0}, goal)));
 }
 
 TEST_F(StateSpaceTest, DroneOnlyHeuristicUsesAirUnitCost)

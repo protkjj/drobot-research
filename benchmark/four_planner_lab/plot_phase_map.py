@@ -4,8 +4,9 @@
     → documents/reports/figures/fig_phase_map.png · .pdf, 결과 폴더의 phase_points.tsv
 
 데이터는 tools/planner_sensitivity.sh 로 만든다 (플래너 단독, estimated_v1).
-    power.tsv   scn_ladder_* × 비행 전력 600 · 800 · 1025 · 1300 · 1650 · 2000 W (OVERRIDES, 가중치는 세트 값)
+    power.tsv   scn_ladder_* (21 ~ 111) × 비행 전력 600 · 800 · 1025 · 1300 · 1650 · 2000 W (OVERRIDES, 가중치는 세트 값)
     weight.tsv  scn_ladder_* × TRADES 0.70:0.10 … 0.10:0.70 (w_switch 0.2)
+                76 · 86 · 101 · 111 은 방이 커서 GLOBAL_SIZE="32 44" 로 돌렸다
     maps.tsv    상황별 · 공개 맵 × TRADES "0.80:0.00 0.00:0.80 keep", GLOBAL_SIZE="60 40", TIMEOUT=30
     비행 전력 P 의 OVERRIDES: air_mode.energy_per_meter=P/1800 air_mode.hover_power=P
         mode_switch.takeoff_energy=P*5/3600 mode_switch.landing_energy=P*4/3600 vertical_motion.climb_energy_per_meter=P/1800
@@ -130,7 +131,9 @@ def main():
                     f"{p.get('fl', float('nan')):.1f}\t{p.get('tuned', '-')}\t{p['note']}\n")
 
     shown = [p for p in pts if "extra" in p]
-    xmax = max(70.0, max((p["extra"] for p in shown), default=0) + 8)
+    # 사다리가 재 본 가장 긴 추가 우회 — 그 너머는 외삽 (2026-12-02 긴 사다리 76 ~ 111 로 63 → 약 106 m)
+    ladder_max = max(r["extra"] for r in pw + wt)
+    xmax = max(ladder_max + 8, max((p["extra"] for p in shown), default=0) + 8)
     fig, axs = plt.subplots(1, 2, figsize=(16, 6.5))
     for ax, rows, ylab, ytuned, title in (
             (axs[0], pw, "비행 전력 (W)", 1025, "① 에너지 추정 — 가중치는 v1 튜닝 값 (0.39 / 0.20 / 0.41)"),
@@ -146,12 +149,12 @@ def main():
         ax.plot(xb, yy, "k-", lw=2, label="손익분기 L* (사다리 맵 보간)")
         ext = [y for y in ys if b.get(y) and b[y][1]]
         if ext:
-            ax.plot([b[y][0] for y in ext], ext, "kx", ms=8, label="사다리 범위 밖 (외삽)")
+            ax.plot([b[y][0] for y in ext], ext, "kx", ms=8, label="사다리 범위 밖 (외삽 · 가장 짧은 사다리부터 비행)")
         for r in rows:
             ax.plot(r["extra"], r["y"], "s", ms=4, alpha=0.6,
                     color="#2e7d32" if r["choice"] == "지상" else "#c62828")
-        ax.axvspan(64, xmax, color="#bbbbbb", alpha=0.25, zorder=0)
-        ax.text(65, ys[-1], "사다리 밖", va="top", fontsize=8, color="#555")
+        ax.axvspan(ladder_max + 1, xmax, color="#bbbbbb", alpha=0.25, zorder=0)
+        ax.text(ladder_max + 2, ys[-1], "사다리 밖", va="top", fontsize=8, color="#555")
         ax.axhline(ytuned, color="#555", lw=0.8, ls=":")
         for i, p in enumerate(sorted(shown, key=lambda p: p["extra"])):
             fly = p["tuned"] == "비행"
