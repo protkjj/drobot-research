@@ -155,7 +155,7 @@ L = re.search(r"지상 ([\d.]+) m \([^)]*\) 비행 ([\d.]+) m", txt[plan.start()
 lens = f" Lg={L.group(1)} La={L.group(2)}" if L else ""
 N = re.search(r"(\d+) 노드 확장", txt[plan.start():plan.end()])
 lens += f" N={N.group(1)}" if N else ""
-print(f"{w}\t{e}\t{cw}\t{choice}\tC={C} E={E} T={T} 여유={clr}{lens}\t{dt}\t{a}")
+print(f"{w}\t{e}\t{cw}\t{choice}\tC={C} E={E} T={T} 전환={sw} 여유={clr}{lens}\t{dt}\t{a}")
 PY
 done; done; done; done
 rm -rf "$WORK"

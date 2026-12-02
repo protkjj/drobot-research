@@ -643,66 +643,96 @@ double ProblemSpec::heuristic(const State & s, const State & goal) const
     (dx + dy);
   const double octile = unit_cost_min_ * d_cells * costmap_->getResolution();
   if (h_map_.empty()) {return octile;}
-  const float hm = h_map_[static_cast<size_t>(s.my) * costmap_->getSizeInCellsX() + s.mx];
+  const size_t idx = static_cast<size_t>(s.my) * costmap_->getSizeInCellsX() + s.mx;
+  const float hm = (s.mode == AIR && !h_air_.empty()) ? h_air_[idx] : h_map_[idx];
   return std::max(octile, static_cast<double>(hm));   // 무한대면 그대로 — 닿을 수 없는 칸
 }
 
 void ProblemSpec::buildHeuristicMap(const State & goal)
 {
+  // 두 층 (지상 · 공중) 하한 지도 — 헤더 주석. 상태 (칸, 층) 에서 목표(목표 칸, 지상)까지의 하한을
+  // 거꾸로 Dijkstra 로 구한다. 실제 간선과 같은 조건의 간선만 두고, 비용은 각 간선의 최소값:
+  //   지상 이동 a -> b   groundOk(b)                         거리 x 지상 단가
+  //   공중 이동 a -> b   b 위를 가장 높은 고도로 날 수 있음
+  //                      거리 x 비행 단가 (ground effect 없음)
+  //   이륙 (c, 지상) -> (c, 공중)  takeoffOk(c) · c 위를 날 수 있음
+  //                      고도 후보 중 가장 싼 이륙 비용
+  //   착륙 (c, 공중) -> (c, 지상)  landingOk(c) · 고도 후보 중 가장 싼 착륙 비용
+  // 이착륙이 들어가므로, 지상으로 돌아갈 길이 없는 곳에서만 그 비용이 하한에 붙는다 (2026-12-02:
+  // 한 층 지도는 이착륙을 0 으로 봐서, 이착륙이 비싼 세트에서 A* 가 날기 전에 지상을 다 펼쳤다).
   const unsigned int nx = costmap_->getSizeInCellsX(), ny = costmap_->getSizeInCellsY();
   const size_t n = static_cast<size_t>(nx) * ny;
   const double res = costmap_->getResolution();
-  const double ground = model_->cost(model_->groundMove(1.0)) * res;            // 한 칸(직선) 단가
+  const double ground = model_->cost(model_->groundMove(1.0)) * res;
   const double air = model_->cost(model_->airMoveHorizontal(1.0, 1e3)) * res;
   const bool drive = allowDrive(), fly = allowFly() && !air_levels_.empty();
   const double z_top = fly ? air_levels_.back() : 0.0;
+  double to_min = std::numeric_limits<double>::infinity(), land_min = to_min;
+  for (double z : air_levels_) {
+    to_min = std::min(to_min, model_->cost(model_->takeoff(z)));
+    land_min = std::min(land_min, model_->cost(model_->landing(z)));
+  }
 
-  // 칸마다 들어갈 때의 한 칸 단가 (무한대 = 막힘)
-  constexpr float kInf = std::numeric_limits<float>::infinity();
-  std::vector<float> unit(n, kInf);
+  // 칸 성질 (비트): 1 지상으로 들어갈 수 있음 · 2 날 수 있음 · 4 이륙 가능 · 8 착륙 가능
+  std::vector<uint8_t> cell(n, 0);
   for (unsigned int y = 0; y < ny; ++y) {
     for (unsigned int x = 0; x < nx; ++x) {
-      double u = std::numeric_limits<double>::infinity();
-      if (drive && groundOk(x, y)) {u = ground;}
-      if (fly && airOkAtZ(x, y, z_top)) {u = std::min(u, air);}
-      unit[static_cast<size_t>(y) * nx + x] = static_cast<float>(u);
+      uint8_t b = 0;
+      if (drive && groundOk(x, y)) {b |= 1;}
+      if (fly && airOkAtZ(x, y, z_top)) {
+        b |= 2;
+        if (takeoffOk(x, y)) {b |= 4;}
+        if (landingOk(x, y)) {b |= 8;}
+      }
+      cell[static_cast<size_t>(y) * nx + x] = b;
     }
   }
 
+  constexpr float kInf = std::numeric_limits<float>::infinity();
   h_map_.assign(n, kInf);
+  h_air_.assign(n, kInf);
   if (!inBounds(goal.mx, goal.my)) {return;}
-  using Item = std::pair<float, size_t>;
+  // 노드 번호: 지상 = i, 공중 = n + i
+  using Item = std::pair<double, size_t>;
   std::priority_queue<Item, std::vector<Item>, std::greater<Item>> open;
+  std::vector<double> dist(2 * n, std::numeric_limits<double>::infinity());
   const size_t g = static_cast<size_t>(goal.my) * nx + goal.mx;
-  h_map_[g] = 0.0f;
-  open.push({0.0f, g});
+  dist[g] = 0.0;
+  open.push({0.0, g});
   const int dirs = params_.allow_diagonal ? 8 : 4;
+  const auto relax = [&](size_t node, double nd) {
+      if (nd < dist[node]) {
+        dist[node] = nd;
+        open.push({nd, node});
+      }
+    };
   while (!open.empty()) {
-    const auto [d, i] = open.top();
+    const auto [d, node] = open.top();
     open.pop();
-    if (d > h_map_[i]) {continue;}
+    if (d > dist[node]) {continue;}
+    const bool in_air = node >= n;
+    const size_t i = in_air ? node - n : node;
     const int x = static_cast<int>(i % nx), y = static_cast<int>(i / nx);
-    // h(a) = min_b [ 거리(a, b) x unit(b) + h(b) ] — b 가 지금 칸 i, a 가 이웃
-    const float ub = unit[i];
-    if (!std::isfinite(ub)) {
-      // 목표 칸 자체는 막혀 있어도 거기서 퍼뜨린다 (목표 대체 칸 규칙과 같게)
-      if (i != g) {continue;}
-    }
-    const float step_u = std::isfinite(ub) ? ub : static_cast<float>(std::min(ground, air));
-    for (int k = 0; k < dirs; ++k) {
-      const int ax = x + kNeighbors8[k].dx, ay = y + kNeighbors8[k].dy;
-      if (ax < 0 || ay < 0 || ax >= static_cast<int>(nx) || ay >= static_cast<int>(ny)) {continue;}
-      const size_t a = static_cast<size_t>(ay) * nx + ax;
-      const float nd = d + static_cast<float>(kNeighbors8[k].k) * step_u;
-      if (nd < h_map_[a]) {
-        h_map_[a] = nd;
-        open.push({nd, a});
+    // (i, 층) 으로 들어오는 실제 간선을 거꾸로 따라간다
+    const bool enter = in_air ? (cell[i] & 2) : ((cell[i] & 1) || i == g);
+    if (enter) {
+      const double u = in_air ? air : ground;
+      for (int k = 0; k < dirs; ++k) {
+        const int ax = x + kNeighbors8[k].dx, ay = y + kNeighbors8[k].dy;
+        if (ax < 0 || ay < 0 || ax >= static_cast<int>(nx) || ay >= static_cast<int>(ny)) {
+          continue;
+        }
+        const size_t a = static_cast<size_t>(ay) * nx + ax;
+        relax(in_air ? n + a : a, d + kNeighbors8[k].k * u);
       }
     }
+    if (in_air && (cell[i] & 4)) {relax(i, d + to_min);}      // 이륙: (i, 지상) -> (i, 공중)
+    if (!in_air && (cell[i] & 8)) {relax(n + i, d + land_min);}   // 착륙: (i, 공중) -> (i, 지상)
   }
-  // float 반올림으로 하한을 넘지 않게 아주 조금 깎는다 (consistent 여유)
-  for (auto & v : h_map_) {
-    if (std::isfinite(v)) {v *= 0.9999f;}
+  // float 로 담으며 반올림으로 하한을 넘지 않게 아주 조금 깎는다
+  for (size_t i = 0; i < n; ++i) {
+    if (std::isfinite(dist[i])) {h_map_[i] = static_cast<float>(dist[i] * 0.9999);}
+    if (std::isfinite(dist[n + i])) {h_air_[i] = static_cast<float>(dist[n + i] * 0.9999);}
   }
 }
 

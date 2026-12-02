@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <queue>
 #include <set>
@@ -339,6 +340,32 @@ TEST_F(StateSpaceTest, HeuristicMapKnowsWalls)
   const double mapped = spec.heuristic(start, goal);
   EXPECT_GT(mapped, 2.0 * octile) << "벽을 돌아 위쪽 틈으로 가는 길이 직선의 두 배를 넘는다";
   EXPECT_TRUE(std::isfinite(mapped));
+}
+
+TEST_F(StateSpaceTest, HeuristicMapChargesTakeoffWhereFlightIsUnavoidable)
+{
+  // 하이브리드: fly_over 벽이 좌우를 완전히 가른다 → 왼쪽 지상에서 목표까지는 반드시 날아야 한다.
+  // 두 층 지도는 그 하한에 가장 싼 이착륙 비용을 넣는다 (한 층 지도는 0 으로 봤다).
+  // 벽 오른쪽은 넣지 않는다.
+  ProblemSpec spec = makeSpec(Modal::Hybrid);
+  const State goal{kNx - 3, kMidY, GROUND, 0};
+  spec.buildHeuristicMap(goal);
+  double hop = std::numeric_limits<double>::infinity();
+  double to = hop, land = hop;
+  for (double z : spec.airLevels()) {
+    to = std::min(to, model_.cost(model_.takeoff(z)));
+    land = std::min(land, model_.cost(model_.landing(z)));
+  }
+  hop = to + land;
+  EXPECT_GE(spec.heuristic(State{1, kMidY, GROUND, 0}, goal), 0.99 * hop)
+    << "왼쪽: 이착륙이 하한에 있어야 한다";
+  EXPECT_LT(spec.heuristic(State{kWallX + 2, kMidY, GROUND, 0}, goal), hop)
+    << "오른쪽: 날 필요가 없다";
+  // 공중 상태는 목표 칸에 내려앉아야 하므로 착륙 비용만큼은 남는다
+  const int lv = lowestUsableLevel(spec, kNx - 3, kMidY);
+  ASSERT_GE(lv, 0);
+  EXPECT_GE(spec.heuristic(State{kNx - 3, kMidY, AIR, static_cast<uint8_t>(lv)}, goal),
+    0.99 * land);
 }
 
 TEST_F(StateSpaceTest, HeuristicMapMarksUnreachableCells)

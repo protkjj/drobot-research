@@ -431,7 +431,9 @@ public:
   /// 공개 맵)에서 탐색이 목표 쪽 막힌 벽 앞을 다 펼친 뒤에야 돌아 나갔다 — hard_corridor 한 번에
   /// 7~8 s · 41 만 노드, 큰 공개 맵은 30 s 시간 초과.
   ///
-  /// 하한인 이유: 칸 b 로 들어가는 한 걸음의 값을
+  /// 2026-12-02 두 층으로 바꿨다 (지상 · 공중, 층을 바꿀 때 가장 싼 이착륙 비용)
+  /// — state_space.cpp 주석.
+  /// 한 층일 때의 설명: 칸 b 로 들어가는 한 걸음의 값을
   ///   거리 × (b 에서 쓸 수 있는 수단 중 싼 단가) 로 둔다.
   ///   지상 = groundOk 일 때 groundMove 단가, 비행 = 가장 높은 고도 후보로 날 수 있을 때
   ///   ground effect 없는 airMoveHorizontal 단가. 둘 다 안 되면 막힌 칸.
@@ -441,7 +443,7 @@ public:
   /// 최적성이 그대로다.
   /// 목표까지 닿을 수 없는 칸은 무한대 — 실제로도 닿을 수 없으므로 탐색에서 뺀다.
   void buildHeuristicMap(const State & goal);
-  void clearHeuristicMap() {h_map_.clear();}
+  void clearHeuristicMap() {h_map_.clear(); h_air_.clear();}
   bool hasHeuristicMap() const {return !h_map_.empty();}
 
   // ---- 접근자 --------------------------------------------------------
@@ -512,7 +514,8 @@ private:
   double z_max_ = 1.75;      ///< 천장 제약에서 나온 최대 비행 고도
   double h_limit_ = 0.95;    ///< 통과 가능한 장애물 높이 상한
   double unit_cost_min_;     ///< 1m 이동의 최소 비용 — 지상·비행 중 싼 쪽 (휴리스틱용)
-  std::vector<float> h_map_;  ///< buildHeuristicMap 의 결과 (칸마다 목표까지 하한). 비면 옥타일
+  std::vector<float> h_map_;  ///< buildHeuristicMap — 지상 상태의 칸마다 목표까지 하한. 비면 옥타일
+  std::vector<float> h_air_;  ///< 같은 것, 공중 상태 (두 층 지도)
   unsigned int n_fbins_ = 1;  ///< 비행 거리 구간 수 (제한 없으면 1)
 
   /// 비행 고도 후보 (오름차순). 생성자에서 costmap 을 훑어 만든다.
