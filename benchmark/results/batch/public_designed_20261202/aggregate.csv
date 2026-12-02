@@ -1,0 +1,5 @@
+world,planner,energy,n,started,succeeded,success_rate,failed_attempts,time_mean_s,time_std_s,energy_mean_wh,energy_std_wh
+scn_wc_sc8_x15_low,proposed,estimated_v1,3,3,3,1.0,0,205.21,3.23,8.58,0.068
+scn_wc_sc8_x15_low,rover_only,estimated_v1,3,3,3,1.0,0,492.48,3.15,5.705,0.034
+scn_wc_sc8_x15_low,drone_only,estimated_v1,3,3,3,1.0,0,123.29,0.12,29.854,0.019
+scn_wc_sc8_x15_low,shortest_hybrid,estimated_v1,3,3,3,1.0,0,228.4,9.49,16.151,0.125
