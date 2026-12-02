@@ -443,8 +443,13 @@ public:
   /// 최적성이 그대로다.
   /// 목표까지 닿을 수 없는 칸은 무한대 — 실제로도 닿을 수 없으므로 탐색에서 뺀다.
   void buildHeuristicMap(const State & goal);
-  void clearHeuristicMap() {h_map_.clear(); h_air_.clear();}
+  void clearHeuristicMap() {h_map_.clear(); h_air_.clear(); h_key_ = 0;}
   bool hasHeuristicMap() const {return !h_map_.empty();}
+  /// 지난 buildHeuristicMap 의 시간 (ms): 칸 판정 · Dijkstra
+  double heuristicCellsMs() const {return h_cells_ms_;}
+  double heuristicSearchMs() const {return h_search_ms_;}
+  /// 지난 buildHeuristicMap 이 입력이 같아 Dijkstra 를 건너뛰고 지난 지도를 썼나
+  bool heuristicReused() const {return h_reused_;}
 
   // ---- 접근자 --------------------------------------------------------
   double zMax() const {return z_max_;}
@@ -516,6 +521,10 @@ private:
   double unit_cost_min_;     ///< 1m 이동의 최소 비용 — 지상·비행 중 싼 쪽 (휴리스틱용)
   std::vector<float> h_map_;  ///< buildHeuristicMap — 지상 상태의 칸마다 목표까지 하한. 비면 옥타일
   std::vector<float> h_air_;  ///< 같은 것, 공중 상태 (두 층 지도)
+  double h_cells_ms_ = 0.0;
+  double h_search_ms_ = 0.0;
+  uint64_t h_key_ = 0;        ///< 지난 하한 지도의 입력 지문 (재사용 판정)
+  bool h_reused_ = false;
   unsigned int n_fbins_ = 1;  ///< 비행 거리 구간 수 (제한 없으면 1)
 
   /// 비행 고도 후보 (오름차순). 생성자에서 costmap 을 훑어 만든다.

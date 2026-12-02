@@ -368,6 +368,26 @@ TEST_F(StateSpaceTest, HeuristicMapChargesTakeoffWhereFlightIsUnavoidable)
     0.99 * land);
 }
 
+TEST_F(StateSpaceTest, HeuristicMapIsReusedOnlyWhenInputsMatch)
+{
+  // 같은 목표 · 같은 지도면 Dijkstra 를 건너뛰고, 목표나 지도가 바뀌면 다시 만든다.
+  ProblemSpec spec = makeSpec(Modal::Hybrid);
+  const State goal{kNx - 3, kMidY, GROUND, 0};
+  spec.buildHeuristicMap(goal);
+  EXPECT_FALSE(spec.heuristicReused());
+  const double h1 = spec.heuristic(State{1, kMidY, GROUND, 0}, goal);
+  spec.buildHeuristicMap(goal);
+  EXPECT_TRUE(spec.heuristicReused()) << "입력이 같으면 재사용";
+  EXPECT_DOUBLE_EQ(spec.heuristic(State{1, kMidY, GROUND, 0}, goal), h1);
+  const State goal2{kNx - 4, kMidY, GROUND, 0};
+  spec.buildHeuristicMap(goal2);
+  EXPECT_FALSE(spec.heuristicReused()) << "목표가 바뀌면 다시 만든다";
+  // 지도가 바뀌면 (벽 한 칸을 넘을 수 없게) 다시 만든다
+  costmap_->setCost(kWallX, kMidY, nav2_costmap_2d::LETHAL_OBSTACLE);
+  spec.buildHeuristicMap(goal2);
+  EXPECT_FALSE(spec.heuristicReused()) << "칸 성질이 바뀌면 다시 만든다";
+}
+
 TEST_F(StateSpaceTest, HeuristicMapMarksUnreachableCells)
 {
   // 로버 우회 modal: fly_over 벽이 좌우를 완전히 가른다 → 왼쪽은 목표에 닿을 수 없다(무한대).

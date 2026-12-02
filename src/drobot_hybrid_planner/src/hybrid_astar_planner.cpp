@@ -1120,8 +1120,9 @@ nav_msgs::msg::Path HybridAStarPlanner::createPlan(
     r.n_expanded, wps.size(), elapsed, levelsText(spec_->airLevels()).c_str(), lag_m, trimmed,
     final_acc.dist_ground, final_acc.e_ground, final_acc.dist_air, final_acc.eAir(),
     final_acc.dist_vert, final_acc.e_switch, final_acc.n_step, final_acc.e_step,
-    heuristic_map_ ? (std::to_string(static_cast<int>(heuristic_map_ms_ + 0.5)) +
-    " ms").c_str() : "끔",
+    heuristic_map_ ? (std::to_string(static_cast<int>(heuristic_map_ms_ + 0.5)) + " ms (칸 판정 " +
+    std::to_string(static_cast<int>(spec_->heuristicCellsMs() + 0.5)) + " ms" +
+    (spec_->heuristicReused() ? ", 재사용)" : ")")).c_str() : "끔",
     r.cost);
 
   // 탐색은 timeout 안에 끝나도 후처리가 늦으면 전체가 제약을 넘는다.
