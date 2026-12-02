@@ -114,6 +114,14 @@ def contact_sheet(render_dir: Path, worlds, summ, out_png: Path, title: str) -> 
     return True
 
 
+def shown(p: Path) -> str:
+    """저장소에 들어가는 글에 쓰는 경로 — 집 폴더는 ~ 로 (사용자 이름을 남기지 않는다)."""
+    try:
+        return '~/' + str(p.resolve().relative_to(Path.home().resolve()))
+    except ValueError:
+        return str(p)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument('tail')
@@ -200,7 +208,7 @@ def main() -> int:
               '- 지도는 주어진다 (사전 높이맵). 탐색 · 지도 작성은 다루지 않는다.',
               '- 시뮬 로봇은 v0 형상(2.7~3.2 kg)이고 에너지 세트는 v1(6.5 kg) 추정이다.', '',
               '## 표', ''] + md + ['', '## 전체 기록', '',
-              f'실행마다의 JSON · 로그 · 3D 그림과 영상은 커서 저장소에 넣지 않았다: `{bulk}` (만든 컴퓨터에만 있다).']
+              f'실행마다의 JSON · 로그 · 3D 그림과 영상은 커서 저장소에 넣지 않았다: `{shown(bulk)}` (만든 컴퓨터에만 있다).']
     (out / 'README.md').write_text('\n'.join(lines) + '\n')
 
     bulk.mkdir(parents=True, exist_ok=True)
@@ -210,7 +218,7 @@ def main() -> int:
         if log.exists():
             shutil.copy2(log, bulk / f'{name}.log')
     shutil.copytree(out, bulk / 'summary', dirs_exist_ok=True)
-    print(f'요약 {out} · 전체 {bulk} · 배치 {len(names)} 개 · 실행 {sum(r["runs"] for r in all_rows)} 회')
+    print(f'요약 {out} · 전체 {shown(bulk)} · 배치 {len(names)} 개 · 실행 {sum(r["runs"] for r in all_rows)} 회')
     return 0
 
 
