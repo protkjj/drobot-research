@@ -270,6 +270,11 @@ private:
   double takeoff_s_ = 5.0;
   double landing_wh_ = 3.0;
   double landing_s_ = 4.0;
+  /// 변신 한 번의 시간 (s) — 이륙 앞(로버 -> 드론)과 착륙 뒤(드론 -> 로버)에 하나씩.
+  /// 시간만 더한다: 변신 중에는 로터가 돌지 않고, 실행 에너지(executed_energy.py)도 그 시간의
+  /// 전력을 세지 않는다. 0 이면 예전과 같다. 2026-12-02: 비행 한 번이 계획 12.9 s · 실제 22.5 s
+  /// (45 회 중앙값) — 변신이 3.26 s 씩 빠져 있었다.
+  double transform_s_ = 0.0;
   double wh_per_altitude_m_ = 2.0;
 
   // ground effect

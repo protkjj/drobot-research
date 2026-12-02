@@ -71,6 +71,8 @@ COSTMAPS = ('local_costmap', 'global_costmap')
 
 # (costmap, 키): (nav2_params 에 있어야 하는 값, 이유)
 ALLOWED_ELEVATION_OVERRIDES = {
+    ('local_costmap', 'traversability.max_step_height'): (
+        0.06, '국소 지도만 1 cm 센서 여유 — 정확히 5 cm 턱이 넘을 수 없는 턱(254)으로 찍혀 DWB 가 멈췄다 (2026-12-02)'),
     ('local_costmap', 'scan_topic'): (
         '/scan_costmap', 'navigation.launch 의 scan_range_bias 가 거리를 +1 cm 민 스캔 — 칸 경계 면이 '
         '바닥 칸에 찍혀 벽이 한 칸 두꺼워지던 것 (2026-12-01). 패키지 기본값은 노드 없이 쓸 때의 /scan'),

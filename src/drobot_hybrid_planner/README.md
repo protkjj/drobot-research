@@ -186,6 +186,7 @@ following (values of `estimated_v1`):
 | `mode_switch.takeoff_time` | 5.0 | s |
 | `mode_switch.landing_energy` | 1.139 | Wh per landing |
 | `mode_switch.landing_time` | 4.0 | s |
+| `mode_switch.transform_time` | 3.3 | s per transformation, one before take-off and one after landing. Time only: the rotors are not running |
 | `mode_switch.energy_per_altitude_meter` | 0.0354 | Wh per metre of altitude gained |
 | `cost_weights.w_energy` | 0.39 | Weight of the energy term (tuned) |
 | `cost_weights.w_switch` | 0.20 | Weight of the mode-switch term (tuned) |

@@ -431,6 +431,23 @@ TEST_F(EnergyModelTest, DistanceObjectiveCanAddClearanceInMetres)
   EXPECT_NEAR(e.cost(a), model_.cost(a), 1e-15);
 }
 
+TEST_F(EnergyModelTest, TransformTimeIsAddedToTakeoffAndLandingOnly)
+{
+  // 변신(이륙 앞 · 착륙 뒤)의 시간 — 시간만 더하고 에너지는 그대로다. 없으면(기본 0) 예전과 같다.
+  // configure() 가 이미 기본값(0)으로 선언했다 — 값만 바꾼다
+  node_->set_parameter(rclcpp::Parameter("energy_model.mode_switch.transform_time", 3.3));
+  EnergyModel m;
+  m.configure(node_, "energy_model");
+  const CostAccumulator t0 = model_.takeoff(0.8), t1 = m.takeoff(0.8);
+  const CostAccumulator l0 = model_.landing(0.8), l1 = m.landing(0.8);
+  EXPECT_NEAR(t1.time_s, t0.time_s + 3.3, 1e-12);
+  EXPECT_NEAR(l1.time_s, l0.time_s + 3.3, 1e-12);
+  EXPECT_NEAR(t1.eTotal(), t0.eTotal(), 1e-12);
+  EXPECT_NEAR(l1.eTotal(), l0.eTotal(), 1e-12);
+  EXPECT_GT(m.cost(t1), model_.cost(t0));                       // 시간 가중치만큼 비싸진다
+  EXPECT_NEAR(m.groundMove(1.0).time_s, model_.groundMove(1.0).time_s, 1e-12);
+}
+
 TEST_F(EnergyModelTest, EqualLengthPathsPreferLessFlight)
 {
   // 평지 2 m: 날면 0.8 m 를 오르내린 만큼(1.6 m) 길다 — 주행이 싸다.

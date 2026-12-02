@@ -140,6 +140,7 @@ energy_model:
       takeoff_time: 5.0              # seconds
       landing_energy: 0.3   # Wh
       landing_time: 4.0              # seconds
+      transform_time: 0.0            # s — 변신 한 번 (추정 세트 v0 · v1 은 실측 3.3). 이 세트는 예전처럼 0
 
       # 고도별 추가 에너지 — 높이 올라갈수록 이착륙 비용 증가
       energy_per_altitude_meter: 0.4 # Wh/m — 상승 중 추력 증가분

@@ -91,6 +91,7 @@ void EnergyModel::configure(
   takeoff_s_ = getParam(node, p + "mode_switch.takeoff_time", takeoff_s_);
   landing_wh_ = getParam(node, p + "mode_switch.landing_energy", landing_wh_);
   landing_s_ = getParam(node, p + "mode_switch.landing_time", landing_s_);
+  transform_s_ = getParam(node, p + "mode_switch.transform_time", transform_s_);
   wh_per_altitude_m_ =
     getParam(node, p + "mode_switch.energy_per_altitude_meter", wh_per_altitude_m_);
 
@@ -284,7 +285,7 @@ CostAccumulator EnergyModel::takeoff(double altitude) const
 {
   CostAccumulator a;
   a.e_switch = takeoff_wh_ + wh_per_altitude_m_ * altitude;
-  a.time_s = takeoff_s_;
+  a.time_s = takeoff_s_ + transform_s_;
   a.n_takeoff = 1;
   a.dist_vert = altitude;
   return a;
@@ -296,7 +297,7 @@ CostAccumulator EnergyModel::landing(double altitude) const
   CostAccumulator a;
   const double extra = altitude_cost_on_landing_ ? wh_per_altitude_m_ * altitude : 0.0;
   a.e_switch = landing_wh_ + extra;
-  a.time_s = landing_s_;
+  a.time_s = landing_s_ + transform_s_;
   a.n_landing = 1;
   a.dist_vert = altitude;
   return a;
