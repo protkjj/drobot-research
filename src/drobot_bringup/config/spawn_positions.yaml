@@ -82,6 +82,8 @@ worlds:
   scn_wc_rp2_lowered:           {x: 1.8, y: 5.9, goal_x: 53.8, goal_y: 33.0}
   # 설계한 두 맵: SC8 을 1.5 배로 키우고 복도 사이의 벽을 0.5 m 로 (출발 · 목표도 1.5 배), SC7b 의 블록을 4 cm 로
   scn_wc_sc8_x15_low:           {x: 2.55, y: 3.3, goal_x: 43.05, goal_y: 28.5}
+  scn_wc_sc8_x15_l2l2:          {x: 2.55, y: 3.3, goal_x: 43.05, goal_y: 28.5}
+  scn_wc_sc8_x15_sp2l2:         {x: 2.55, y: 3.3, goal_x: 43.05, goal_y: 28.5}
   scn_wc_sc7b_steps:            {x: 2.2, y: 2.2, goal_x: 28.2, goal_y: 21.2}
   # 우회 사다리 (2026-11-30) — 손익분기 측정용, 본실험 맵 아님. 이름의 숫자는 설계상 추가 우회(m)
   scn_ladder_21:      {x: 11.0, y: 1.5, goal_x: 16.0, goal_y: 1.5}

@@ -130,6 +130,28 @@ assert sum(1 for b in _WC_DESIGNED['scn_wc_sc8_x15_low']['boxes'] if b[4] == _SC
     1 for b in _SC8['boxes'] if _inner(b, _SC8['size'])) > 0
 assert sum(1 for b in _WC_DESIGNED['scn_wc_sc7b_steps']['boxes'] if b[4] == _SC7_STEP_H) == 90
 
+
+# 벽 높이를 섞은 둘 (2026-12-02 밤) — SC8 1.5 배에서 긴 벽 넷(길이 20 m 넘는 것)에 아래(y 작은 쪽)부터 높이를 준다.
+# 작은 기둥 일곱과 둘레는 원본 그대로(2 m). 규칙(벽 순서별 높이)으로 만든 후보 열 개 가운데 둘이다
+# (dumps 의 switch_candidates.py — 1.5 · 2 배 x 높이 조합 다섯, 플래너만. README '설계한 맵' 의 표).
+#   scn_wc_sc8_x15_l2l2   0.5 · 2 · 0.5 · 2 m — 네 방식의 전략이 모두 갈린다: 제안은 낮은 벽 둘을 짧게 두 번 넘고
+#                         (8.35 Wh · 232 s), 최단거리는 한 번에 13.8 m 를 날아 둘을 넘는다 (11.90 Wh · 201 s),
+#                         로버 only 는 지그재그 187 m (5.71 Wh · 623 s), 드론 only 36.7 Wh (플래너만)
+#   scn_wc_sc8_x15_sp2l2  문턱 4 cm · 2 · 0.5 · 2 m — 한 경로에 주행 · 턱 밟기 · 비행: 제안 = 최단거리 5.11 Wh · 218 s,
+#                         로버 only 3.71 Wh · 405 s (플래너만)
+def _sc8_mixed(heights, desc):
+    longs = sorted([b for b in _SC8['boxes'] if _inner(b, _SC8['size']) and b[1] - b[0] > 20.0], key=lambda b: b[2])
+    assert len(longs) == len(heights) == 4
+    h = {tuple(b): v for b, v in zip(longs, heights)}
+    return dict(_WC_DESIGNED['scn_wc_sc8_x15_low'],
+                boxes=[(_k(b[0]), _k(b[1]), _k(b[2]), _k(b[3]), h.get(tuple(b), b[4])) for b in _SC8['boxes']], desc=desc)
+
+
+_WC_DESIGNED['scn_wc_sc8_x15_l2l2'] = _sc8_mixed(
+    (_SC8_LOW_H, 2.0, _SC8_LOW_H, 2.0), 'World Collection SC8 을 1.5 배로 + 긴 벽 넷을 아래부터 0.5 · 2 · 0.5 · 2 m — 높이를 섞은 맵')
+_WC_DESIGNED['scn_wc_sc8_x15_sp2l2'] = _sc8_mixed(
+    (SILL_H, 2.0, _SC8_LOW_H, 2.0), 'World Collection SC8 을 1.5 배로 + 긴 벽 넷을 아래부터 문턱 4 cm · 2 · 0.5 · 2 m — 높이를 섞은 맵')
+
 SCENARIOS = {
     # 장애물 없음 — 기준선. 지상 방식은 모두 같아야 한다.
     'scn_open': dict(_ROOM, boxes=[], desc='장애물 없는 18 m 직선'),
