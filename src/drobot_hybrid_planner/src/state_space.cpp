@@ -641,7 +641,69 @@ double ProblemSpec::heuristic(const State & s, const State & goal) const
   const double d_cells = params_.allow_diagonal ?
     (dx + dy) + (kSqrt2 - 2.0) * std::min(dx, dy) :
     (dx + dy);
-  return unit_cost_min_ * d_cells * costmap_->getResolution();
+  const double octile = unit_cost_min_ * d_cells * costmap_->getResolution();
+  if (h_map_.empty()) {return octile;}
+  const float hm = h_map_[static_cast<size_t>(s.my) * costmap_->getSizeInCellsX() + s.mx];
+  return std::max(octile, static_cast<double>(hm));   // 무한대면 그대로 — 닿을 수 없는 칸
+}
+
+void ProblemSpec::buildHeuristicMap(const State & goal)
+{
+  const unsigned int nx = costmap_->getSizeInCellsX(), ny = costmap_->getSizeInCellsY();
+  const size_t n = static_cast<size_t>(nx) * ny;
+  const double res = costmap_->getResolution();
+  const double ground = model_->cost(model_->groundMove(1.0)) * res;            // 한 칸(직선) 단가
+  const double air = model_->cost(model_->airMoveHorizontal(1.0, 1e3)) * res;
+  const bool drive = allowDrive(), fly = allowFly() && !air_levels_.empty();
+  const double z_top = fly ? air_levels_.back() : 0.0;
+
+  // 칸마다 들어갈 때의 한 칸 단가 (무한대 = 막힘)
+  constexpr float kInf = std::numeric_limits<float>::infinity();
+  std::vector<float> unit(n, kInf);
+  for (unsigned int y = 0; y < ny; ++y) {
+    for (unsigned int x = 0; x < nx; ++x) {
+      double u = std::numeric_limits<double>::infinity();
+      if (drive && groundOk(x, y)) {u = ground;}
+      if (fly && airOkAtZ(x, y, z_top)) {u = std::min(u, air);}
+      unit[static_cast<size_t>(y) * nx + x] = static_cast<float>(u);
+    }
+  }
+
+  h_map_.assign(n, kInf);
+  if (!inBounds(goal.mx, goal.my)) {return;}
+  using Item = std::pair<float, size_t>;
+  std::priority_queue<Item, std::vector<Item>, std::greater<Item>> open;
+  const size_t g = static_cast<size_t>(goal.my) * nx + goal.mx;
+  h_map_[g] = 0.0f;
+  open.push({0.0f, g});
+  const int dirs = params_.allow_diagonal ? 8 : 4;
+  while (!open.empty()) {
+    const auto [d, i] = open.top();
+    open.pop();
+    if (d > h_map_[i]) {continue;}
+    const int x = static_cast<int>(i % nx), y = static_cast<int>(i / nx);
+    // h(a) = min_b [ 거리(a, b) x unit(b) + h(b) ] — b 가 지금 칸 i, a 가 이웃
+    const float ub = unit[i];
+    if (!std::isfinite(ub)) {
+      // 목표 칸 자체는 막혀 있어도 거기서 퍼뜨린다 (목표 대체 칸 규칙과 같게)
+      if (i != g) {continue;}
+    }
+    const float step_u = std::isfinite(ub) ? ub : static_cast<float>(std::min(ground, air));
+    for (int k = 0; k < dirs; ++k) {
+      const int ax = x + kNeighbors8[k].dx, ay = y + kNeighbors8[k].dy;
+      if (ax < 0 || ay < 0 || ax >= static_cast<int>(nx) || ay >= static_cast<int>(ny)) {continue;}
+      const size_t a = static_cast<size_t>(ay) * nx + ax;
+      const float nd = d + static_cast<float>(kNeighbors8[k].k) * step_u;
+      if (nd < h_map_[a]) {
+        h_map_[a] = nd;
+        open.push({nd, a});
+      }
+    }
+  }
+  // float 반올림으로 하한을 넘지 않게 아주 조금 깎는다 (consistent 여유)
+  for (auto & v : h_map_) {
+    if (std::isfinite(v)) {v *= 0.9999f;}
+  }
 }
 
 }  // namespace drobot_hybrid_planner

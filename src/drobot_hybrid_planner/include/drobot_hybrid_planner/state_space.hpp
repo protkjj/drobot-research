@@ -424,6 +424,26 @@ public:
   /// 가장 싼 이동 수단인 지상 주행 단가로 하한을 잡는다.
   double heuristic(const State & s, const State & goal) const;
 
+  /// 장애물을 아는 하한 지도 — 목표 칸에서 거꾸로 8 방향 Dijkstra 로, 칸마다 '거기서 목표까지
+  /// 가장 싼 단가로 간 비용' 을 만든다 (P-B11, 2026-12-02). heuristic() 이 옥타일 하한 대신 쓴다.
+  ///
+  /// 왜: 옥타일 × 최소 단가는 벽을 모른다. 복도를 한 바퀴 돌아야 하는 맵(scn_loop · hard_corridor ·
+  /// 공개 맵)에서 탐색이 목표 쪽 막힌 벽 앞을 다 펼친 뒤에야 돌아 나갔다 — hard_corridor 한 번에
+  /// 7~8 s · 41 만 노드, 큰 공개 맵은 30 s 시간 초과.
+  ///
+  /// 하한인 이유: 칸 b 로 들어가는 한 걸음의 값을
+  ///   거리 × (b 에서 쓸 수 있는 수단 중 싼 단가) 로 둔다.
+  ///   지상 = groundOk 일 때 groundMove 단가, 비행 = 가장 높은 고도 후보로 날 수 있을 때
+  ///   ground effect 없는 airMoveHorizontal 단가. 둘 다 안 되면 막힌 칸.
+  /// 실제 한 걸음은 같은 수단의 단가 × 거리에 경로 여유 · 단차 · ground effect 를 더하고, 전환 ·
+  /// 이착륙 · 수직 이동 · 비행 5 m 제한이 더 붙으므로 이 값보다 작을 수 없다 → admissible.
+  /// 같은 칸 안의 전환(비용 > 0, 하한 변화 0)을 포함해 모든 간선에서 consistent 라
+  /// 최적성이 그대로다.
+  /// 목표까지 닿을 수 없는 칸은 무한대 — 실제로도 닿을 수 없으므로 탐색에서 뺀다.
+  void buildHeuristicMap(const State & goal);
+  void clearHeuristicMap() {h_map_.clear();}
+  bool hasHeuristicMap() const {return !h_map_.empty();}
+
   // ---- 접근자 --------------------------------------------------------
   double zMax() const {return z_max_;}
   double hLimit() const {return h_limit_;}
@@ -492,6 +512,7 @@ private:
   double z_max_ = 1.75;      ///< 천장 제약에서 나온 최대 비행 고도
   double h_limit_ = 0.95;    ///< 통과 가능한 장애물 높이 상한
   double unit_cost_min_;     ///< 1m 이동의 최소 비용 — 지상·비행 중 싼 쪽 (휴리스틱용)
+  std::vector<float> h_map_;  ///< buildHeuristicMap 의 결과 (칸마다 목표까지 하한). 비면 옥타일
   unsigned int n_fbins_ = 1;  ///< 비행 거리 구간 수 (제한 없으면 1)
 
   /// 비행 고도 후보 (오름차순). 생성자에서 costmap 을 훑어 만든다.
