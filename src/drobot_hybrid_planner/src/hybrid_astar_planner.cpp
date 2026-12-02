@@ -290,7 +290,8 @@ void HybridAStarPlanner::configure(
             "HybridAStarPlanner: 알 수 없는 objective '" + objective_name_ +
             "' — 가능한 값: energy / distance");
   }
-  // 거리 목적에도 여유 페널티를 더하는가 (energy_model.hpp 의 Objective 주석). energy 목적에는 상관없다.
+  // 거리 목적에도 여유 페널티를 더하는가 (energy_model.hpp 의 Objective 주석).
+  // energy 목적에는 상관없다.
   energy_.setDistanceClearance(getB(node, p + "distance_clearance", false));
 
   // 지형 소스 — 등급은 ElevationLayer 자체 격자에서, 충돌은 master 에서 읽는다
