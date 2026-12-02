@@ -135,7 +135,7 @@
 | P-B1 | energy_model / state_space / planner | ✅ | |
 | P-B2 | 테스트 test_energy_model, test_state_space | ✅ | 18 · 25 개 통과 (경로 여유 테스트 7 개 추가). 그 외 contract 9 · nav2_params 7 · path_msg 4 |
 | P-B3 | `scripts/test_maps.py` | ✅ | |
-| P-B4 | 탐색 파라미터 (timeout 2.0, modal hybrid, flight_clearance 0.8, max_flight_segment 5.0, …) | ✅ | 사양값과 일치. `modal`·`max_climb_angle` 은 nav2_params 에 없어 코드 기본값(hybrid, 45°) 으로 동작 |
+| P-B4 | 탐색 파라미터 (timeout 2.0, modal hybrid, flight_clearance 0.8, max_flight_segment 5.0, …) | ✅ | 사양값과 일치. 2026-12-02 에 max_flight_segment 를 15.0 으로 올렸다 (robot_physical.yaml 의 max_flight_distance — 5 m 는 2026-04-11 스캐폴드의 초기값, 근거 없음). `modal`·`max_climb_angle` 은 nav2_params 에 없어 코드 기본값(hybrid, 45°) 으로 동작 |
 | P-B5 | (추가) 경로 여유 `min_ground_clearance 0.30` | ✅ | 팀원 10/2, 충돌 2/3 → 0/3 |
 | P-B6 | 계획 시간 ≤ timeout 2 s | 🔴 | medium_open 에서 미로 우회를 2 s 안에 못 찾는다 (팀원 10/2) |
 | P-B7 | 로그 `경로 생성: C=… E=… T=…` | 🟡 | C 는 스무딩 후, E·T 는 스무딩 전 경로 값이었다 (예: C 5.4224 인데 E·T 로 계산하면 5.852). 2026-11-20 에 E·T 도 실제로 내보내는 경로 값을 찍게 고쳤다. 시뮬 로그로 재확인 필요 |

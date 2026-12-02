@@ -645,10 +645,11 @@ planner_server:
       max_expansions: 2000000
       modal: "hybrid"                  # 이동 방식. planner:=rover_only|drone_only 가 덮어쓴다 (config/planner_variants.yaml)
       objective: "energy"              # 탐색 목적. planner:=shortest_hybrid 가 distance 로 덮어쓴다
+      distance_clearance: false        # objective: distance 에도 여유 비용을 더하는가. planner:=shortest_hybrid 가 true 로 덮어쓴다 (2026-12-02)
       failure_dump_dir: "dumps/planfail" # 해 없음 순간의 지도·탐색 범위를 남긴다 (실행 위치 기준). 보기: tools/plan_failure_view.py
       flight_clearance: 0.8            # ← SSOT: robot_physical.yaml
-      max_flight_segment: 5.0          # ← SSOT: robot_physical.yaml (max_flight_distance)
-      flight_segment_margin: 0.10      # 계획은 5.0 - 0.10 = 4.9 m 까지 — 이륙 정지 위치 오차 여유 (2026-11-29)
+      max_flight_segment: 15.0         # ← SSOT: robot_physical.yaml (max_flight_distance)
+      flight_segment_margin: 0.10      # 계획은 15.0 - 0.10 = 14.9 m 까지 — 이륙 정지 위치 오차 여유 (2026-11-29)
       air_body_radius: 0.35            # 비행 중 몸체 반경 — 이 안의 모든 칸 위로 높이+0.2 m (외접 0.30 + 여유, F-3)
       flight_distance_bin: 0.25
       ceiling_height: 2.5            # ← SSOT: robot_physical.yaml

@@ -117,6 +117,39 @@ def pose_at(seg: FlightSegment, t: float) -> Pose:
     return Pose(t, seg.x1, seg.y1, seg.altitude * (1.0 - f), seg.final_yaw)   # 3) 착륙
 
 
+def join_route(waypoints, start_xy, ahead_factor: float = 3.0, max_ahead: float = 0.6) -> tuple:
+    """실제로 선 자리(start_xy)에서 공중 경로에 합류할 곳부터의 경유점.
+
+    왜 (2026-12-02): 로봇은 이륙점 반경 안에서 서므로 계획 이륙점에서 조금 떨어져 뜬다 (그날 배치들의
+    비행 192 회: 중앙값 0.09 m, 최대 0.31 m). 복도를 따라 오다 서서 그 어긋남이 대개 비행 방향의 옆이다.
+    경유점을 처음부터 따르면 공중에서 계획 이륙점으로 먼저 옆걸음했다가 돌아서 가고, 제어기가 그 옆걸음을
+    조금 지나쳐 — 짧은 비행에서는 S 자로 보였다.
+    어떻게: 출발점을 경로에 투영한 자리에서 '경로까지 거리 x ahead_factor' (많아야 max_ahead) 앞의
+    경유점부터 남긴다. 그 사이는 비스듬히 질러 간다. 질러 가는 선은 출발점과 경로 사이에 있어서, 경로에서
+    많아야 어긋난 거리만큼만 벗어난다. 출발점이 경로 위면 뒤쪽 점만 빠진다 (경로 그대로).
+    남는 점이 없으면 () — 착륙점으로 곧장 간다 (FlightSegment.route 가 착륙점을 붙인다).
+    """
+    pts = [tuple(p) for p in waypoints]
+    if not pts:
+        return ()
+    cum = [0.0]
+    for a, b in zip(pts, pts[1:]):
+        cum.append(cum[-1] + math.dist(a, b))
+    best_d, best_s = math.dist(start_xy, pts[0]), 0.0
+    for i, (a, b) in enumerate(zip(pts, pts[1:])):
+        seg = cum[i + 1] - cum[i]
+        f = 0.0
+        if seg > 1e-9:
+            f = ((start_xy[0] - a[0]) * (b[0] - a[0]) + (start_xy[1] - a[1]) * (b[1] - a[1])) / seg ** 2
+            f = max(0.0, min(f, 1.0))
+        d = math.dist(start_xy, (a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f))
+        if d < best_d - 1e-12:
+            best_d, best_s = d, cum[i] + f * seg
+    target = best_s + min(max_ahead, ahead_factor * best_d)
+    keep = next((i for i, c in enumerate(cum) if c >= target - 1e-9), len(pts))
+    return tuple(pts[keep:])
+
+
 def air_route_from_path(poses, up_xy, down_xy, min_heading_dist: float = 0.3):
     """플래너 경로에서 이 비행의 공중 경유점과 착륙 방향을 뽑는다.
 

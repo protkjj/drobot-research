@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from drobot_mode_manager.backends import (        # noqa: E402
     GazeboBackend, NullBackend, Px4Backend, cli_sender, make_backend)
 from drobot_mode_manager.flight_profile import (  # noqa: E402
-    FlightSegment, air_route_from_path, landing_reset_pose, pose_at, sample)
+    FlightSegment, air_route_from_path, join_route, landing_reset_pose, pose_at, sample)
 
 # base_map_h0.5 의 실제 계획과 같은 구간
 SEG = FlightSegment(x0=1.53, y0=1.62, x1=1.33, y1=4.53, altitude=0.8,
@@ -269,3 +269,48 @@ def test_reset_falls_back_to_plan_when_odom_stayed_behind():
 
 def test_reset_falls_back_to_plan_without_measurement():
     assert landing_reset_pose((1.0, 2.0), 0.5, None)[3] == "계획"
+
+
+# ---- join_route: 선 자리에서 공중 경로에 합류 (2026-12-02, S 자 옆걸음) ----
+def _hop_route():
+    """벽을 수직으로 넘는 짧은 비행 — (0, 0) 에서 (0, 1.15) 까지 5 cm 간격 (scn_wc_sc8_x15_low 첫 비행 꼴)."""
+    return tuple((0.0, 0.05 * i) for i in range(24))
+
+
+def test_join_route_skips_the_sideways_step_to_the_planned_takeoff():
+    # 계획 이륙점에서 옆으로 0.14 m 떨어져 섰다 (그 실행의 실제 값). 0.42 m 앞에서 합류한다.
+    kept = join_route(_hop_route(), (0.14, 0.0))
+    assert kept[0][1] >= 0.42 - 1e-9
+    assert kept[0][1] < 0.42 + 0.05 + 1e-9
+    assert kept[-1] == _hop_route()[-1]
+    # 실제로 날 길은 옆걸음이 없다 — 출발점에서 합류점까지 y 가 줄지 않는다
+    seg = FlightSegment(x0=0.14, y0=0.0, x1=0.0, y1=1.15, altitude=0.8, waypoints=kept)
+    ys = [p[1] for p in seg.route]
+    assert all(b >= a - 1e-12 for a, b in zip(ys, ys[1:]))
+
+
+def test_join_route_keeps_the_route_when_the_robot_stands_on_it():
+    route = _hop_route()
+    assert join_route(route, (0.0, 0.0)) == route
+    # 경로 중간에 서 있으면 뒤쪽 점만 빠진다
+    assert join_route(route, (0.0, 0.5))[0] == route[10]
+
+
+def test_join_route_caps_how_far_ahead_it_joins():
+    # 0.31 m (그날의 최대) 떨어져도 0.6 m 앞까지만 질러 간다
+    kept = join_route(_hop_route(), (0.31, 0.0))
+    assert abs(kept[0][1] - 0.6) < 1e-9
+
+
+def test_join_route_on_a_bent_route_stays_between_start_and_route():
+    # ㄱ 자 공중 경로 — 꺾이는 곳 근처가 아니면 질러 가도 경로 옆 띠 안이다
+    route = tuple([(0.0, 0.1 * i) for i in range(21)] + [(0.1 * i, 2.0) for i in range(1, 21)])
+    kept = join_route(route, (-0.1, 0.0))
+    assert kept[0] == route[3]                     # 0.3 m 앞
+    assert kept[-1] == route[-1]
+
+
+def test_join_route_with_nothing_left_flies_straight_to_landing():
+    assert join_route(((0.0, 0.0), (0.0, 0.2)), (0.2, 0.0)) == ()
+    assert join_route((), (0.0, 0.0)) == ()
+

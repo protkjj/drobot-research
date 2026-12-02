@@ -320,15 +320,22 @@ double EnergyModel::cost(const CostAccumulator & acc) const
   //   nSwitches() 는 이륙과 착륙을 각각 세므로 비행 한 구간이면 2·wS 다.
   //
   if (objective_ == Objective::Distance) {
-    // 거리 목적 (Objective 주석) — 비교 대상 '최단거리 하이브리드'. 여유 페널티는 더하지 않는다.
+    // 거리 목적 (Objective 주석) — 비교 대상 '최단거리 하이브리드'.
     // 동률 깨기: 비행 1 m 에 1 mm, 전환 1 회에 1 mm 를 더한다. 길이가 같은 경로들 가운데
     // 덜 날고 덜 전환하는 것을 고르게 할 뿐이다 — 5 m 를 날아도 5 mm 라 격자 한 칸(5 cm)에
     // 못 미쳐, 길이가 실제로 다른 경로 사이의 선택은 바꾸지 않는다.
     constexpr double kAirTieBreakPerM = 1e-3;
     constexpr double kSwitchTieBreakM = 1e-3;
-    return acc.dist_ground + acc.dist_air + acc.dist_vert +
-           kAirTieBreakPerM * acc.dist_air +
-           kSwitchTieBreakM * static_cast<double>(acc.nSwitches());
+    double c = acc.dist_ground + acc.dist_air + acc.dist_vert +
+      kAirTieBreakPerM * acc.dist_air +
+      kSwitchTieBreakM * static_cast<double>(acc.nSwitches());
+    if (distance_clearance_) {
+      // 여유 페널티는 제안 방식의 비용 단위다. 거기서 평지 1 m 주행은 wE·(e/eRef) + wT·(t/tRef)
+      // = wE + wT 이므로 그것으로 나누면 '주행 몇 m 값' 이 된다.
+      const double per_m = w_energy_ + w_time_;
+      c += acc.clearance_penalty / (per_m > 0.0 ? per_m : 1.0);
+    }
+    return c;
   }
   // 여유 페널티는 이미 비용 단위라 그대로 더한다 (ProblemSpec::clearancePenaltyPerMeter).
   // 에너지가 아니므로 E 항 안에 넣지 않는다 — 꺼져 있으면(기본) 0 이다.

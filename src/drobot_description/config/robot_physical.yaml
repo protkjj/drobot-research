@@ -29,4 +29,6 @@ robot_physical:
   robot_height: 0.25          # m — 비행 중 로봇 몸체 높이
   min_ceiling_clearance: 0.5  # m — 천장 아래 최소 여유
   ceiling_height: 2.5         # m — 실내 천장 높이
-  max_flight_distance: 5.0    # m — 1회 비행 구간 최대 거리
+  # 2026-12-02 5 -> 15 m (팀 결정). 5 m 는 2026-04-11 스캐폴드에 근거 없이 채운 초기값이었다. 15 m 면 SC3 의
+  # 블록(8.5 m)이나 창고 선반 여러 줄을 넘는 비행이 계획에 들어온다 (v1 기준 한 번에 30 s · 약 11 Wh).
+  max_flight_distance: 15.0   # m — 1회 비행 구간 최대 거리

@@ -645,10 +645,11 @@ planner_server:
       max_expansions: 2000000
       modal: "hybrid"                  # 이동 방식. planner:=rover_only|drone_only 가 덮어쓴다 (config/planner_variants.yaml)
       objective: "energy"              # 탐색 목적. planner:=shortest_hybrid 가 distance 로 덮어쓴다
+      distance_clearance: false        # objective: distance 에도 여유 비용을 더하는가. planner:=shortest_hybrid 가 true 로 덮어쓴다 (2026-12-02)
       failure_dump_dir: "dumps/planfail" # 해 없음 순간의 지도·탐색 범위를 남긴다 (실행 위치 기준). 보기: tools/plan_failure_view.py
       flight_clearance: 0.8            # ← SSOT: robot_physical.yaml
-      max_flight_segment: 5.0          # ← SSOT: robot_physical.yaml (max_flight_distance)
-      flight_segment_margin: 0.10      # 계획은 5.0 - 0.10 = 4.9 m 까지 — 이륙 정지 위치 오차 여유 (2026-11-29)
+      max_flight_segment: 15.0         # ← SSOT: robot_physical.yaml (max_flight_distance)
+      flight_segment_margin: 0.10      # 계획은 15.0 - 0.10 = 14.9 m 까지 — 이륙 정지 위치 오차 여유 (2026-11-29)
       air_body_radius: 0.35            # 비행 중 몸체 반경 — 이 안의 모든 칸 위로 높이+0.2 m (외접 0.30 + 여유, F-3)
       flight_distance_bin: 0.25
       ceiling_height: 2.5            # ← SSOT: robot_physical.yaml
@@ -719,15 +720,16 @@ planner_server:
       #   에너지    = m·g·h / 0.5 (6.5 kg → 0.0354 Wh/m) + 주행 전력 33 W x 추가 시간
       #               (효율 0.5 는 mode_switch.energy_per_altitude_meter 와 같은 가정)
       #   추가 시간 = Gazebo 에서 잰 값 (v0 시뮬 모델, 깊이 0.2 m 문턱):
-      #               2 cm 0.03 s (Nav2 없이 곧장 몰았을 때), 4 cm 0.23 s (턱 배치 30 회),
+      #               2 cm 0.10 s (2026-12-02 턱 사다리 배치, 30 회 평균 — 같은 구간 평지 대비. 예전 0.03 s 는
+      #               Nav2 없이 곧장 몰았을 때), 4 cm 0.23 s (턱 배치 30 회, 사다리 배치도 0.23 s),
       #               5 cm 는 4 cm 와 7 cm (0.45 s) 사이를 이은 값
       # 숫자는 소수점을 붙여 적는다 — 정수 배열로 읽히면 플래너가 뜨지 않는다.
       step_over:
         enabled: true
         min_rise: 0.015                        # m — 이보다 작은 높이 변화는 턱으로 보지 않는다
         heights: [0.02, 0.04, 0.05]            # m
-        energy_wh: [0.0010, 0.0035, 0.0045]    # Wh — 한 번 올라설 때
-        extra_time_s: [0.03, 0.23, 0.30]       # s
+        energy_wh: [0.0016, 0.0035, 0.0045]    # Wh — 한 번 올라설 때
+        extra_time_s: [0.10, 0.23, 0.30]       # s
       mode_switch:
         takeoff_energy: 1.424
         takeoff_time: 5.0

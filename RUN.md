@@ -610,14 +610,14 @@ launch · `sync.sh` · `tools/planner_methods.sh` 가 같이 읽는다.
 |---|---|---|
 | `proposed` | 제안 — 에너지·전환·시간 가중합을 줄인다 | 없음 |
 | `rover_only` | 날지 않는다. 지상 길이 막히면 경로 없음 | `modal: rover_detour` |
-| `drone_only` | 바퀴로 움직이지 않는다. 출발에서 떠서 목표에 내린다. 비행 한 구간 5 m 제약을 풀어 한 번에 난다 | `modal: drone_only`, `max_flight_segment: 0`, mode_manager `max_flight_distance: 1000` |
+| `drone_only` | 바퀴로 움직이지 않는다. 출발에서 떠서 목표에 내린다. 비행 한 구간 제약(15 m, 2026-12-02 전에는 5 m)을 풀어 한 번에 난다 | `modal: drone_only`, `max_flight_segment: 0`, mode_manager `max_flight_distance: 1000` |
 | `shortest_hybrid` | 에너지를 보지 않고 가장 짧은 길. 거리 = 지상 + 비행 수평 + 이착륙 수직. 길이가 같으면 덜 나는 쪽 | `objective: distance` |
 | `smac2d` | Nav2 SMAC 2D — 다른 플래너, 다른 nav2 파일 (지금은 목표가 지도 밖이라 바로 중단된다) | — |
 
 - 어느 방식이든 에너지·시간은 **같은 에너지 세트**로 잰다. 최단거리도 거리로 고르고 에너지로 잰다.
 - 최단거리의 거리에는 경로 여유 비용을 더하지 않는다 (주행에만 붙는 항이라, 더하면 필요 이상으로 난다).
   최소 여유·비행 구간 제약 같은 '갈 수 있나' 조건은 제안 방식과 같다.
-- 드론 only 의 5 m 제약을 푼 이유: 제약을 두면 5 m 마다 내렸다 다시 떠서 이착륙 에너지가 여러 번 붙는다.
+- 드론 only 의 비행 한 구간 제약을 푼 이유: 제약을 두면 그 거리마다 내렸다 다시 떠서 이착륙 에너지가 여러 번 붙는다.
   비교 대상에 불리한 쪽으로 기운 비교가 된다.
 
 **Gazebo 에서**

@@ -122,6 +122,7 @@ reads drift apart.
 | `max_expansions` | — | Upper bound on expanded states; same outcome when exceeded |
 | `modal` | — | How obstacles may be crossed: `rover_detour`, `rover_climb`, `hybrid`, `drone_only` (table above) |
 | `objective` | — | What the search minimises: `energy` or `distance` (table above) |
+| `distance_clearance` | — | With `objective: distance`, also add the clearance cost (`clearance_weight`), converted to metres by dividing by the `energy` cost of one metre of flat driving, so that both objectives give up the same distance to stay off walls. Without it the shortest route grazes corners at the minimum clearance. No effect with `objective: energy` |
 | `terrain_layer` | — | Name of the costmap layer whose own grid holds the terrain classes (`ElevationLayer`). The master costmap is used for collision only (INSCRIBED 253, LETHAL 254). If no such layer exists the classes are inferred from the master cost, with a warning |
 | `height_layer` | — | Name of the layer that holds real heights (`ElevationHeightLayer`); flight altitude is derived from it. Empty turns it off; without it a representative height per class is used, with a warning |
 | `height_unit` | m | One step of the height layer's grid. Must equal that layer's `height_unit` |
@@ -139,7 +140,7 @@ reads drift apart.
 | `fly_only_over_observed` | — | Fly only over cells whose height is known; unknown areas are approached on the ground |
 | `min_ground_clearance` | m | Cells closer than this to a cell the rover cannot stand on are not driven or landed on |
 | `min_landing_clearance`, `min_takeoff_clearance` | m | Larger clearance required at landing and take-off points |
-| `clearance_weight` | — | Cost added per metre driven right next to an obstacle (`objective: energy` only) |
+| `clearance_weight` | — | Cost added per metre driven right next to an obstacle (`objective: energy`, or `distance` with `distance_clearance`) |
 | `clearance_decay` | 1/m | How fast that cost falls off with distance |
 | `clearance_range` | m | Beyond this distance the cost is zero |
 | `allow_diagonal` | — | Allow diagonal moves (8-connected grid) |
@@ -245,7 +246,7 @@ the path (Wh).
 - **Flight altitude is not searched.** It follows from the height of the cells passed plus `flight_clearance`.
   Candidate altitudes are rounded to `air_level_step` (and pruned by `prune_air_levels`) and the distance flown
   is binned by `flight_distance_bin`; to that extent the result is approximate.
-- **Length of one flight.** The example configuration limits one flight to 5 m (`max_flight_segment`). Longer
+- **Length of one flight.** The example configuration limits one flight to 15 m (`max_flight_segment`). Longer
   crossings are split by landings in between.
 - **Low steps.** Steps up to the heights in the `step_over` table are planned as ground travel. In simulation a
   step at the limit height (5 cm) is crossed, but the DWB controller stops several times in front of it.

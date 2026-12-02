@@ -412,6 +412,25 @@ TEST_F(EnergyModelTest, DistanceObjectiveIgnoresClearancePenalty)
   EXPECT_NEAR(m.cost(a), 1.0, 1e-12);
 }
 
+TEST_F(EnergyModelTest, DistanceObjectiveCanAddClearanceInMetres)
+{
+  // distance_clearance 를 켜면 같은 페널티를 '평지 1 m 주행 비용'(wE + wT)으로 나눠 미터로 더한다.
+  // 그러면 '벽에서 떨어지려고 몇 m 더 도는가' 가 제안 방식과 같다.
+  CostAccumulator a = model_.groundMove(1.0);
+  a.clearance_penalty = 0.37;
+  EnergyModel m = model_;
+  m.setObjective(Objective::Distance);
+  m.setDistanceClearance(true);
+  const double per_m = model_.cost(model_.groundMove(1.0));     // 제안 방식에서 평지 1 m
+  EXPECT_NEAR(m.cost(a), 1.0 + 0.37 / per_m, 1e-12);
+  // 제안 방식 쪽에서 본 비율과 같다: (1 m + 페널티) / 1 m
+  EXPECT_NEAR(m.cost(a) / 1.0, model_.cost(a) / per_m, 1e-12);
+  // energy 목적에는 상관없다
+  EnergyModel e = model_;
+  e.setDistanceClearance(true);
+  EXPECT_NEAR(e.cost(a), model_.cost(a), 1e-15);
+}
+
 TEST_F(EnergyModelTest, EqualLengthPathsPreferLessFlight)
 {
   // 평지 2 m: 날면 0.8 m 를 오르내린 만큼(1.6 m) 길다 — 주행이 싸다.

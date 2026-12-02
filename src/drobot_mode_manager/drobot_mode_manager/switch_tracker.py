@@ -81,7 +81,7 @@ class SwitchTracker:
     def __init__(self, arrival_radius: float = 0.35,
                  velocity_threshold: float = 0.05,
                  cooldown_after_landing: float = 3.0,
-                 max_flight_distance: float = 5.0,
+                 max_flight_distance: float = 15.0,
                  min_ceiling_clearance: float = 0.5,
                  battery_emergency_threshold: float = 15.0,
                  battery_safety_margin: float = 1.2,

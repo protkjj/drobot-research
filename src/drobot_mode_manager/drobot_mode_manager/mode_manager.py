@@ -66,7 +66,7 @@ from drobot_msgs.msg import ModeSwitchPlan
 from drobot_mode_manager.backends import cli_sender, make_backend
 from drobot_mode_manager.flight_controller import Command, State
 from drobot_mode_manager.flight_profile import (
-    FlightSegment, Pose, air_route_from_path, landing_reset_pose)
+    FlightSegment, Pose, air_route_from_path, join_route, landing_reset_pose)
 from drobot_mode_manager.flight_sequence import TakeoffAttempts, run_segment
 from drobot_mode_manager.switch_tracker import GROUND, STOPPING, SwitchPoint, SwitchTracker
 
@@ -115,7 +115,7 @@ class ModeManager(Node):
             arrival_radius=p("arrival_radius", 0.35).value,
             velocity_threshold=p("velocity_threshold", 0.05).value,
             cooldown_after_landing=p("cooldown_after_landing", 3.0).value,
-            max_flight_distance=p("max_flight_distance", 5.0).value,
+            max_flight_distance=p("max_flight_distance", 15.0).value,
             min_ceiling_clearance=p("min_ceiling_clearance", 0.5).value,
             battery_emergency_threshold=p("battery_emergency_threshold", 15.0).value,
             battery_safety_margin=p("battery_safety_margin", 1.2).value,
@@ -636,13 +636,17 @@ class ModeManager(Node):
                 f"  /plan 에 이 비행의 공중 경로가 아직 없다 — 새 /plan 을 최대 "
                 f"{self.air_route_wait:.1f} s 기다린다")
             return
+        found = bool(waypoints)
+        if found:
+            # 선 자리에서 경로에 비스듬히 합류한다 — 계획 이륙점으로 옆걸음하지 않게 (join_route 주석)
+            waypoints = join_route(waypoints, (x0, y0))
         seg = FlightSegment(
             x0=x0, y0=y0, x1=down.x, y1=down.y,
             altitude=up.flight_altitude, yaw=self.yaw,
             takeoff_time=self.takeoff_time, landing_time=self.landing_time,
             speed=self.flight_speed,
             waypoints=waypoints, landing_yaw=landing_yaw)
-        if waypoints:
+        if found:
             self.get_logger().info(
                 f"  공중 경로 {len(waypoints)} 점을 따라 {seg.distance:.2f} m"
                 + ("" if landing_yaw is None else
