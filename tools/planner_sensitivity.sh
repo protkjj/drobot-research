@@ -21,6 +21,7 @@
 #     # 에너지·시간 가중치 쌍(w_energy:w_time)을 바꿔 가며 — w_switch 는 세트 값 그대로
 #     # 세트의 에너지 값도 덮어쓸 수 있다 (energy_model 아래 경로):
 #     #   OVERRIDES="air_mode.energy_per_meter=0.9167 mode_switch.takeoff_energy=2.292"
+#     # 큰 공개 맵: GLOBAL_SIZE="60 40". 고른 경로 칸 끝에 지상 · 비행 거리(Lg · La)가 붙는다
 #     WORLDS="scn_loop" SETS="estimated_v1" WEIGHTS=keep TRADES="0.8:0.0 0.6:0.2 0.39:0.41" \
 #       START="11 1.5" GOAL="16 1.5" tools/planner_sensitivity.sh
 #
@@ -40,6 +41,8 @@ TIMEOUT=${TIMEOUT:-}   # 비우면 nav2 yaml 의 planner timeout 그대로
 TRADES=${TRADES:-keep}  # "w_energy:w_time ..." — keep 이면 세트 값 그대로
 # 세트 파일 값 덮어쓰기 — "energy_model 아래 경로=값 ..." (예: air_mode.energy_per_meter=0.9167)
 OVERRIDES=${OVERRIDES:-}
+# 전역 지도 크기 "가로 세로" (m) — 30 x 20 m 보다 큰 공개 맵용 (예: GLOBAL_SIZE="60 40"). 원점은 그대로 (-2, -2)
+GLOBAL_SIZE=${GLOBAL_SIZE:-}
 WORK=$(mktemp -d)
 OUT=$REPO/dumps/sensitivity_$(date +%Y%m%d_%H%M%S).tsv
 mkdir -p "$REPO/dumps"
@@ -68,6 +71,10 @@ for W in $WORLDS; do for E in $SETS; do for CW0 in $WEIGHTS; do for TR in $TRADE
       -e "s#^      clearance_weight: [0-9.]* #      alternative_timeout: 8.0\n      clearance_weight: $CW #" \
       "$SRC" > "$P"
   # 플래너는 timeout 을 실수로만 받는다 — TIMEOUT=20 이면 'timeout: 20' 이 정수라 플래너가 안 뜬다
+  if [ -n "$GLOBAL_SIZE" ]; then
+    read -r GW GH <<< "$GLOBAL_SIZE"
+    sed -i -e "s#^      width: 30\$#      width: $GW#" -e "s#^      height: 20\$#      height: $GH#" "$P"
+  fi
   [ -n "$TIMEOUT" ] && sed -i "s#^      timeout: [0-9.]*.*#      timeout: $(printf '%.1f' "$TIMEOUT")#" "$P"
   if ! grep -q "clearance_weight: $CW " "$P"; then echo "가중치 치환 실패: $SRC" >&2; exit 1; fi
   if [ "$TR" != keep ]; then
@@ -104,6 +111,11 @@ PY
   ros2 lifecycle set /planner_server configure > /dev/null 2>&1
   ros2 lifecycle set /planner_server activate > /dev/null 2>&1
   sleep 3
+  # 플래너가 active 가 아니면 계획 줄 없이 끝나 '계획 실패 ?' 로만 찍혔다. 2026-12-02: 재부팅 뒤
+  # ros2 daemon 이 꼬여 lifecycle 명령이 노드를 못 찾았다 — ros2 daemon stop; ros2 daemon start 로 풀렸다.
+  if ! ros2 lifecycle get /planner_server 2>/dev/null | grep -q '^active'; then
+    echo "플래너가 active 가 아니다 ($W) — 'ros2 daemon stop; ros2 daemon start' 뒤 다시 돌릴 것" >&2
+  fi
   timeout 40 ros2 action send_goal /compute_path_to_pose nav2_msgs/action/ComputePathToPose \
     "{goal: {header: {frame_id: map}, pose: {position: {x: $GX, y: $GY}, orientation: {w: 1.0}}}, planner_id: GridBased, use_start: false}" \
     > /dev/null 2>&1
@@ -128,7 +140,10 @@ elif alt_none:
     a = f"{alt_none.group(1)} 없음 ({alt_none.group(2)})"
 else:
     a = "-"
-print(f"{w}\t{e}\t{cw}\t{choice}\tC={C} E={E} T={T} 여유={clr}\t{dt}\t{a}")
+# 고른 경로의 지상 · 비행 수평 거리 (계획 로그의 '지상 X m (…) 비행 Y m')
+L = re.search(r"지상 ([\d.]+) m \([^)]*\) 비행 ([\d.]+) m", txt[plan.start():plan.end() + 300])
+lens = f" Lg={L.group(1)} La={L.group(2)}" if L else ""
+print(f"{w}\t{e}\t{cw}\t{choice}\tC={C} E={E} T={T} 여유={clr}{lens}\t{dt}\t{a}")
 PY
 done; done; done; done
 rm -rf "$WORK"
