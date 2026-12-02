@@ -281,7 +281,9 @@ local_costmap:
         traversability:
           max_slope_angle: 15.0
           max_roughness: 0.03
-          max_step_height: 0.05
+          max_step_height: 0.06    # 국소 지도만 1 cm 여유 — 정확히 5 cm 턱을 카메라가 조금이라도 높게 재면 넘을 수 없는
+                                   # 턱(254)이 되어 DWB 가 앞으로 가지 못했다 (2026-12-02 턱 사다리 5 cm 30 회 모두 ~30 s 멈춤,
+                                   # 국소 지도를 비우는 복구 뒤에야 넘었다). 전역 지도 · 플래너의 한계는 0.05 그대로다
           # 짧은 턱은 경사로 보지 않는다 (2026-11-30, documents/REQUIREMENTS_TRACE.md F-1).
           # 3x3 평면 경사는 수직 턱 h 를 atan(h / 0.1 m) 로 읽어, 넘는다고 해 둔 5 cm(max_step_height)가
           # 아니라 2.7 cm 턱부터 15° 를 넘겨 막았다. 그래서 둘레 이 반경(m) 안에서 max_step_height 이하만
@@ -645,12 +647,15 @@ planner_server:
       max_expansions: 2000000
       modal: "hybrid"                  # 이동 방식. planner:=rover_only|drone_only 가 덮어쓴다 (config/planner_variants.yaml)
       objective: "energy"              # 탐색 목적. planner:=shortest_hybrid 가 distance 로 덮어쓴다
+      distance_clearance: false        # objective: distance 에도 여유 비용을 더하는가. planner:=shortest_hybrid 가 true 로 덮어쓴다 (2026-12-02)
       failure_dump_dir: "dumps/planfail" # 해 없음 순간의 지도·탐색 범위를 남긴다 (실행 위치 기준). 보기: tools/plan_failure_view.py
       flight_clearance: 0.8            # ← SSOT: robot_physical.yaml
-      max_flight_segment: 5.0          # ← SSOT: robot_physical.yaml (max_flight_distance)
-      flight_segment_margin: 0.10      # 계획은 5.0 - 0.10 = 4.9 m 까지 — 이륙 정지 위치 오차 여유 (2026-11-29)
+      max_flight_segment: 15.0         # ← SSOT: robot_physical.yaml (max_flight_distance)
+      flight_segment_margin: 0.10      # 계획은 15.0 - 0.10 = 14.9 m 까지 — 이륙 정지 위치 오차 여유 (2026-11-29)
       air_body_radius: 0.35            # 비행 중 몸체 반경 — 이 안의 모든 칸 위로 높이+0.2 m (외접 0.30 + 여유, F-3)
       flight_distance_bin: 0.25
+      heuristic_map: true              # 장애물을 아는 두 층 하한 지도 (은서, 2026-12-02). 2026-12-02 밤에 켠다 — 제안 방식이
+                                       # 같은 길인데도 계획 시간만큼 로버보다 늦게 출발했다 (도착 +2.1 s 중앙값)
       ceiling_height: 2.5            # ← SSOT: robot_physical.yaml
       rover_traversable_max: 0.15
       flyover_representative_height: 0.60
@@ -723,6 +728,7 @@ planner_server:
         takeoff_time: 5.0
         landing_energy: 0.3
         landing_time: 4.0
+        transform_time: 0.0            # s — 변신 한 번 (추정 세트 v0 · v1 은 실측 3.3). 이 세트는 예전처럼 0
         energy_per_altitude_meter: 0.4
       ground_effect:
         enabled: true

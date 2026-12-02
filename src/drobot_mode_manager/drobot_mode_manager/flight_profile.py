@@ -117,6 +117,56 @@ def pose_at(seg: FlightSegment, t: float) -> Pose:
     return Pose(t, seg.x1, seg.y1, seg.altitude * (1.0 - f), seg.final_yaw)   # 3) 착륙
 
 
+def join_route(waypoints, start_xy, max_ahead: float = 1.5, min_tol: float = 0.05) -> tuple:
+    """실제로 선 자리(start_xy)에서 공중 경로에 합류할 곳부터의 경유점.
+
+    왜 (2026-12-02): 로봇은 이륙점 반경 안에서 서므로 계획 이륙점에서 조금 떨어져 뜬다 (그날 배치들의
+    비행 192 회: 중앙값 0.09 m, 최대 0.31 m). 복도를 따라 오다 서서 그 어긋남이 대개 비행 방향의 옆이다.
+    경유점을 처음부터 따르면 공중에서 계획 이륙점으로 먼저 옆걸음했다가 돌아서 가고, 제어기가 그 옆걸음을
+    조금 지나쳐 — 짧은 비행에서는 S 자로 보였다. 가까운 점(0.4 m 앞)에 합류하게 했더니 옆걸음은 없어졌지만
+    합류하며 꺾을 때 6 cm 를 지나쳤다 (확인 실행). 그래서 곧게 갈 수 있는 데까지 멀리 겨냥한다.
+    어떻게: 출발점을 경로에 투영한 자리에서 max_ahead 안의 경유점 가운데, 출발점에서 그 점까지의 직선이
+    그 사이의 경유점 모두로부터 tol 안에 있는 가장 먼 점을 고르고, 그 점부터 남긴다. tol = 출발점이 경로에서
+    떨어진 거리 (적어도 min_tol). 그래서 질러 가는 직선은 경로에서 많아야 '이미 어긋난 만큼' 만 벗어난다 —
+    경로가 꺾이는 곳에서는 그 앞에서 멈춘다. 짧은 비행(경로가 곧은 1~1.5 m)은 선 자리에서 착륙점까지 곧장 간다.
+    """
+    pts = [tuple(p) for p in waypoints]
+    if not pts:
+        return ()
+    cum = [0.0]
+    for a, b in zip(pts, pts[1:]):
+        cum.append(cum[-1] + math.dist(a, b))
+    best_d, best_s = math.dist(start_xy, pts[0]), 0.0
+    for i, (a, b) in enumerate(zip(pts, pts[1:])):
+        seg = cum[i + 1] - cum[i]
+        f = 0.0
+        if seg > 1e-9:
+            f = ((start_xy[0] - a[0]) * (b[0] - a[0]) + (start_xy[1] - a[1]) * (b[1] - a[1])) / seg ** 2
+            f = max(0.0, min(f, 1.0))
+        d = math.dist(start_xy, (a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f))
+        if d < best_d - 1e-12:
+            best_d, best_s = d, cum[i] + f * seg
+    tol = max(best_d, min_tol)
+    first = next((i for i, c in enumerate(cum) if c >= best_s - 1e-9), len(pts) - 1)
+    keep = first
+    for k in range(first, len(pts)):
+        if cum[k] - best_s > max_ahead + 1e-9:
+            break
+        if all(_dist_to_segment(pts[j], start_xy, pts[k]) <= tol + 1e-9 for j in range(first, k + 1)):
+            keep = k
+        else:
+            break
+    return tuple(pts[keep:])
+
+
+def _dist_to_segment(p, a, b) -> float:
+    """점 p 에서 선분 ab 까지의 거리."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    n = dx * dx + dy * dy
+    f = 0.0 if n < 1e-18 else max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / n))
+    return math.dist(p, (a[0] + dx * f, a[1] + dy * f))
+
+
 def air_route_from_path(poses, up_xy, down_xy, min_heading_dist: float = 0.3):
     """플래너 경로에서 이 비행의 공중 경유점과 착륙 방향을 뽑는다.
 

@@ -303,6 +303,10 @@ public:
     double clearance_weight = 0.0;       ///< 장애물 바로 옆(min 거리)에서 1 m 당 더하는 비용
     double clearance_decay = 2.0;        ///< 1/m — 비용 = weight·exp(-decay·(거리 - min))
     double clearance_range = 1.0;        ///< m — 이보다 멀면 비용 0
+    /// 비행 구간에도 같은 여유 페널티를 붙인다 (평면에서 지상 장애물까지의 거리로). 거리 목적 +
+    /// distance_clearance 일 때만 플래너가 켠다 — 주행에만 붙이면 거리 목적이 '벽 옆을 달리느니
+    /// 복도 위를 난다' 가 된다 (2026-12-02: 미로에서 0 m -> 14.7 m 비행). energy 목적은 끈 채다.
+    bool air_clearance = false;
   };
 
   ProblemSpec(

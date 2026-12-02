@@ -622,9 +622,13 @@ void ProblemSpec::neighbors(const State & s, std::vector<Edge> & out) const
       // clearance 는 보수적으로 더 낮은 쪽을 쓴다
       const double clr = std::min(z - terrain(s.mx, s.my), z - terrain(ux, uy));
 
-      out.push_back(
-        {{ux, uy, AIR, s.level, fbin, static_cast<float>(flown)},
-          model_->airMoveHorizontal(step, clr)});
+      CostAccumulator acc = model_->airMoveHorizontal(step, clr);
+      // 평면 여유 — groundEdge 와 같은 사다리꼴 (ProblemParams::air_clearance)
+      if (params_.air_clearance) {
+        acc.clearance_penalty =
+          0.5 * (clearancePenaltyPerMeter(s.mx, s.my) + clearancePenaltyPerMeter(ux, uy)) * step;
+      }
+      out.push_back({{ux, uy, AIR, s.level, fbin, static_cast<float>(flown)}, acc});
     }
     // 4) 착륙 — 로버가 설 수 있고, 센서가 본 셀에만 (landingOk 주석 참고)
     if (landingOk(s.mx, s.my)) {

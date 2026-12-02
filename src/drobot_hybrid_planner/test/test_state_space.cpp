@@ -946,6 +946,42 @@ TEST_F(ClearanceTest, HybridStillCrossesByFlightWithClearance)
   EXPECT_TRUE(landed_across);
 }
 
+TEST_F(ClearanceTest, AirEdgesCarryClearanceOnlyWhenAsked)
+{
+  // 거리 목적 + distance_clearance 일 때 플래너가 air_clearance 를 켠다 (2026-12-02). 그때는 비행
+  // 한 스텝에도 지상 한 스텝과 같은 평면 여유 페널티가 붙는다 — 주행에만 붙이면 거리 목적이
+  // 벽 옆을 달리느니 복도 위를 날았다. 끈 채(제안 방식)는 예전처럼 0 이다.
+  ProblemSpec::Params p;
+  p.flight_clearance = 0.8;
+  p.ceiling_height = 2.5;
+  p.modal = Modal::Hybrid;
+  p.min_ground_clearance = 0.30;
+  p.clearance_weight = 1.0;
+  p.clearance_decay = 2.0;
+  p.clearance_range = 1.0;
+  const ProblemSpec off(costmap_.get(), terrain_, &model_, p);
+  p.air_clearance = true;
+  const ProblemSpec on(costmap_.get(), terrain_, &model_, p);
+
+  const unsigned int x = kWallX - 6;       // 벽에서 0.30 m — 페널티 1.0 / m
+  const int lv = lowestUsableLevel(on, x, kMidY);
+  ASSERT_GE(lv, 0);
+  const State air{x, kMidY, AIR, static_cast<uint8_t>(lv)};
+  const auto along_wall = [&](const ProblemSpec & spec) {
+      std::vector<ProblemSpec::Edge> out;
+      spec.neighbors(air, out);
+      for (const auto & e : out) {
+        if (e.next.mode == AIR && e.next.mx == x && e.next.my == kMidY + 1) {return e.acc;}
+      }
+      ADD_FAILURE() << "벽과 나란한 공중 한 스텝이 없다";
+      return drobot_hybrid_planner::CostAccumulator{};
+    };
+  EXPECT_NEAR(along_wall(off).clearance_penalty, 0.0, 1e-12);
+  const auto ground = on.groundEdge(x, kMidY, x, kMidY + 1, kRes);
+  EXPECT_NEAR(along_wall(on).clearance_penalty, ground.clearance_penalty, 1e-9);
+  EXPECT_GT(along_wall(on).clearance_penalty, 0.0);
+}
+
 TEST_F(LayerTerrainTest, UnobservedIsNotFlownOver)
 {
   // 벽 오른쪽은 미관측 — 높이 0(평지)으로 읽히지만 실제로는 못 본 장애물이 있을 수 있다.

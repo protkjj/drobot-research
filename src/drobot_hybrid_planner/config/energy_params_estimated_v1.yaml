@@ -80,15 +80,16 @@ energy_model:
     #   에너지    = m·g·h / 0.5 (6.5 kg → 0.0354 Wh/m) + 주행 전력 33 W x 추가 시간
     #               (효율 0.5 는 mode_switch.energy_per_altitude_meter 와 같은 가정)
     #   추가 시간 = Gazebo 에서 잰 값 (v0 시뮬 모델, 깊이 0.2 m 문턱):
-    #               2 cm 0.03 s (Nav2 없이 곧장 몰았을 때), 4 cm 0.23 s (턱 배치 30 회),
+    #               2 cm 0.10 s (2026-12-02 턱 사다리 배치 step_ladder_20261202, 30 회 평균 — 같은 구간 평지 6.40 s 대비.
+    #               예전 0.03 s 는 Nav2 없이 곧장 몰았을 때), 4 cm 0.23 s (턱 배치 30 회, 사다리 배치도 0.23 s),
     #               5 cm 는 4 cm 와 7 cm (0.45 s) 사이를 이은 값
     # 숫자는 소수점을 붙여 적는다 — 정수 배열로 읽히면 플래너가 뜨지 않는다.
     step_over:
       enabled: true
       min_rise: 0.015                        # m — 이보다 작은 높이 변화는 턱으로 보지 않는다
       heights: [0.02, 0.04, 0.05]            # m
-      energy_wh: [0.0010, 0.0035, 0.0045]    # Wh — 한 번 올라설 때
-      extra_time_s: [0.03, 0.23, 0.30]       # s
+      energy_wh: [0.0016, 0.0035, 0.0045]    # Wh — 한 번 올라설 때
+      extra_time_s: [0.10, 0.23, 0.30]       # s
 
     # ===== 모드 전환 비용 =====
     mode_switch:
@@ -96,6 +97,8 @@ energy_model:
       takeoff_time: 5.0              # seconds
       landing_energy: 1.139          # Wh — 1025 W x 4 s
       landing_time: 4.0              # seconds
+      transform_time: 3.3            # s — 변신 한 번 (이륙 앞 · 착륙 뒤에 하나씩). 시간만 — 로터는 돌지 않는다.
+                                     #     2026-12-02 실측 3.26 s (45 회 중앙값). 넣기 전엔 비행 한 번이 계획보다 9.6 s 길었다
       energy_per_altitude_meter: 0.0354   # Wh/m — 6.5 kg x 9.81 / 효율 0.5
 
     # ===== Ground Effect 보정 =====

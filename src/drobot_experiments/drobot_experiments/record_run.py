@@ -126,6 +126,8 @@ GOALS = {
     "scn_wc_maze_braid50_blocked":    (18.85, 18.85),
     "scn_wc_rp2_lowered":             (53.8, 33.0),
     "scn_wc_sc8_x15_low":             (43.05, 28.5),
+    "scn_wc_sc8_x15_l2l2":            (43.05, 28.5),
+    "scn_wc_sc8_x15_sp2l2":           (43.05, 28.5),
     "scn_wc_sc7b_steps":              (28.2, 21.2),
 }
 

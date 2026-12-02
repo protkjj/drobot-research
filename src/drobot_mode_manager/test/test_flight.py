@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from drobot_mode_manager.backends import (        # noqa: E402
     GazeboBackend, NullBackend, Px4Backend, cli_sender, make_backend)
 from drobot_mode_manager.flight_profile import (  # noqa: E402
-    FlightSegment, air_route_from_path, landing_reset_pose, pose_at, sample)
+    FlightSegment, air_route_from_path, join_route, landing_reset_pose, pose_at, sample)
 
 # base_map_h0.5 의 실제 계획과 같은 구간
 SEG = FlightSegment(x0=1.53, y0=1.62, x1=1.33, y1=4.53, altitude=0.8,
@@ -269,3 +269,51 @@ def test_reset_falls_back_to_plan_when_odom_stayed_behind():
 
 def test_reset_falls_back_to_plan_without_measurement():
     assert landing_reset_pose((1.0, 2.0), 0.5, None)[3] == "계획"
+
+
+# ---- join_route: 선 자리에서 공중 경로에 합류 (2026-12-02, S 자 옆걸음) ----
+def _hop_route():
+    """벽을 수직으로 넘는 짧은 비행 — (0, 0) 에서 (0, 1.15) 까지 5 cm 간격 (scn_wc_sc8_x15_low 첫 비행 꼴)."""
+    return tuple((0.0, 0.05 * i) for i in range(24))
+
+
+def test_join_route_flies_a_short_hop_straight_from_where_it_stands():
+    # 계획 이륙점에서 옆으로 0.14 m 떨어져 섰다 (그 실행의 실제 값). 곧은 1.15 m 경로라 착륙점까지 곧장 간다.
+    kept = join_route(_hop_route(), (0.14, 0.0))
+    assert kept == (_hop_route()[-1],)
+    seg = FlightSegment(x0=0.14, y0=0.0, x1=0.0, y1=1.15, altitude=0.8, waypoints=kept)
+    ys = [p[1] for p in seg.route]
+    assert all(b >= a - 1e-12 for a, b in zip(ys, ys[1:]))      # 옆걸음 · 되돌아가기 없음
+    xs = [p[0] for p in seg.route]
+    assert all(b <= a + 1e-12 for a, b in zip(xs, xs[1:]))      # 옆으로는 한 방향으로만
+
+
+def test_join_route_on_the_route_flies_the_same_line():
+    route = _hop_route()
+    kept = join_route(route, (0.0, 0.0))
+    assert kept == (route[-1],)                                   # 곧은 경로 — 같은 선이다
+    assert join_route(route, (0.0, 0.5))[0] == route[-1]
+
+
+def test_join_route_looks_ahead_at_most_max_ahead():
+    long_route = tuple((0.0, 0.05 * i) for i in range(81))        # 4 m 곧은 경로
+    kept = join_route(long_route, (0.31, 0.0))
+    assert abs(kept[0][1] - 1.5) < 1e-9
+    assert kept[-1] == long_route[-1]
+
+
+def test_join_route_stops_before_a_bend():
+    # ㄱ 자 공중 경로 (1 m 곧게, 그다음 오른쪽으로) — 꺾이는 곳을 질러 가지 않는다
+    route = tuple([(0.0, 0.05 * i) for i in range(21)] + [(0.05 * i, 1.0) for i in range(1, 41)])
+    start = (-0.1, 0.0)
+    kept = join_route(route, start)
+    assert kept[0][1] <= 1.0 + 1e-9 and kept[0][0] <= 0.1 + 1e-9
+    k = route.index(kept[0])
+    from drobot_mode_manager.flight_profile import _dist_to_segment
+    assert all(_dist_to_segment(route[j], start, kept[0]) <= 0.1 + 1e-9 for j in range(k + 1))
+    assert kept[-1] == route[-1]
+
+
+def test_join_route_keeps_at_least_the_last_point():
+    assert join_route(((0.0, 0.0), (0.0, 0.2)), (0.2, 0.0)) == ((0.0, 0.2),)
+    assert join_route((), (0.0, 0.0)) == ()

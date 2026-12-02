@@ -109,10 +109,15 @@ struct CostAccumulator
 /// 어느 목적이든 CostAccumulator 에는 에너지·시간이 그대로 쌓이므로, 고른 경로의 E·T 는
 /// 같은 에너지 세트의 값으로 보고된다 (거리로 고르고 에너지로 잰다).
 ///
-/// 거리 목적에는 여유 페널티(clearance_penalty)를 더하지 않는다. 그 항은 주행에만 붙어서,
-/// 더하면 '벽 옆을 달리느니 난다' 가 되어 비교 대상이 필요 이상으로 난다 — 2026-11-29 단독
-/// 실행에서 1.85 m 면 넘는 상자를 4.85 m 날았다. 최소 여유(주행·이착륙 금지 거리)는
-/// 제약이라 그대로 걸린다.
+/// 거리 목적과 여유 페널티(clearance_penalty) — distance_clearance 로 고른다.
+///   false (예전): 더하지 않는다. 최소 여유(주행·이착륙 금지 거리)만 제약으로 걸린다. 그러면 최단
+///     경로가 모퉁이를 최소 여유로 스쳐, Gazebo 에서 SC8 · SC3 의 모퉁이마다 멈추고 7 회 실패했다
+///     (public_20261202). 실제 내비게이션의 전역 플래너도 장애물 둘레 비용을 쓴다 (Nav2 inflation).
+///   true: 제안 방식과 같은 값을 '평지 1 m 주행 비용'(wE + wT)으로 나눠 미터로 바꿔 더한다 — 벽에서
+///     떨어지려고 더 도는 거리가 두 방식에 같다. 비행 구간에도 같은 평면 여유를 붙인다
+///     (ProblemParams::air_clearance). 주행에만 붙이면 '벽 옆을 달리느니 복도 위를 난다' 가 된다 —
+///     2026-11-29 상자 1.85 m 대신 4.85 m 비행, 2026-12-02 (비행 한 구간 15 m) 미로에서
+///     0 -> 14.7 m.
 /// 길이가 같으면 덜 나는 쪽, 전환이 적은 쪽을 고른다 (cost() 의 동률 깨기) — 가장 짧은 경로들
 /// 가운데 에너지가 가장 적은 것을 비교 대상에 준다.
 ///
@@ -217,6 +222,10 @@ public:
   void setObjective(Objective objective) {objective_ = objective;}
   Objective objective() const {return objective_;}
 
+  /// 거리 목적에도 여유 페널티를 더하는가 (Objective 주석의 '거리 목적과 여유'). 기본 false.
+  void setDistanceClearance(bool on) {distance_clearance_ = on;}
+  bool distanceClearance() const {return distance_clearance_;}
+
   // ---- 제약 ----------------------------------------------------------
   /// 천장 제약으로부터 허용되는 최대 비행 고도.
   ///   z + robot_height + ceiling_margin <= ceiling_height
@@ -240,6 +249,7 @@ public:
 
 private:
   Objective objective_ = Objective::Energy;
+  bool distance_clearance_ = false;
 
   // 정규화 가중치
   double w_energy_ = 0.5;
@@ -260,6 +270,11 @@ private:
   double takeoff_s_ = 5.0;
   double landing_wh_ = 3.0;
   double landing_s_ = 4.0;
+  /// 변신 한 번의 시간 (s) — 이륙 앞(로버 -> 드론)과 착륙 뒤(드론 -> 로버)에 하나씩.
+  /// 시간만 더한다: 변신 중에는 로터가 돌지 않고, 실행 에너지(executed_energy.py)도 그 시간의
+  /// 전력을 세지 않는다. 0 이면 예전과 같다. 2026-12-02: 비행 한 번이 계획 12.9 s · 실제 22.5 s
+  /// (45 회 중앙값) — 변신이 3.26 s 씩 빠져 있었다.
+  double transform_s_ = 0.0;
   double wh_per_altitude_m_ = 2.0;
 
   // ground effect

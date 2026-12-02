@@ -45,9 +45,13 @@ planner_server:
       # 탐색이 줄이는 값이다. 고른 경로의 에너지 · 시간은 어느 목적이든 같은 에너지 모델로 계산해 로그에 찍는다.
       #   energy    wE x 에너지 + wS x 전환 + wT x 시간 (energy_model.cost_weights)
       #   distance  지상 거리 + 비행 수평 거리 + 이착륙으로 오르내린 수직 거리. 길이가 같으면 덜 나는 쪽
-      # distance 에는 경로 여유 비용(clearance_weight)을 더하지 않는다 — 최소 여유 제약은 그대로다.
       # 모르는 값이면 플래너가 설정 단계에서 멈춘다.
       objective: "energy"
+      # distance 에도 경로 여유 비용(clearance_weight)을 더하는가. 더할 때는 energy 의 '평지 1 m 비용'으로 나눠
+      # 미터로 바꾼다 — 벽에서 떨어지려고 더 도는 거리가 energy 와 같다. 비행 구간에도 같은 평면 여유를 붙인다
+      # (주행에만 붙이면 복도 위를 날아 버린다). false 면 최소 여유 제약만 걸려 최단 경로가 모퉁이를 스친다.
+      # energy 목적에는 상관없다.
+      distance_clearance: false
 
       # ===== 지형을 어디서 읽나 (COST_HEIGHT_CONTRACT.md) =====
       # 지형 등급(free / rover / fly_over / impassable)은 terrain_layer 의 자체 격자에서 읽고,
@@ -72,14 +76,14 @@ planner_server:
       prune_air_levels: true
       # 한 번의 비행(이륙~착륙)의 최대 수평 거리. 0 이하면 제한 없음.
       # 비행을 실행하는 쪽(mode_manager 의 max_flight_distance)과 같은 값이어야 한다.
-      max_flight_segment: 5.0          # m
-      flight_segment_margin: 0.10      # m — 계획은 이만큼 짧게 (5.0 - 0.10 = 4.9 m). 이륙 정지 위치 오차 여유
+      max_flight_segment: 15.0         # m
+      flight_segment_margin: 0.10      # m — 계획은 이만큼 짧게 (15.0 - 0.10 = 14.9 m). 이륙 정지 위치 오차 여유
       # 탐색 상태에서 비행 거리를 묶는 구간 폭. 제약은 정확한 거리로 걸고, 이 폭은 상태 수와 최적성 사이의 절충이다.
       flight_distance_bin: 0.25        # m
       # 장애물을 아는 하한 지도 — 지상 · 공중 두 층을 거꾸로 Dijkstra 로 채워 휴리스틱으로 쓴다. 날아야만 하는 곳에서만
       # 이착륙 비용을 하한에 넣는다. 벽을 돌아가는 맵에서 확장 노드가 46~87 % 준다. 지상만 가는 맵은 지도를 만드는 만큼
-      # 느려지고(30 x 20 m 0.1~0.3 s), 동점 경로가 바뀔 수 있어 기본은 끈다.
-      heuristic_map: false
+      # 느려지고(30 x 20 m 0.1~0.3 s), 동점 경로가 바뀔 수 있다. 코드 기본은 끔, 우리 실험은 켠다 (2026-12-02).
+      heuristic_map: true
       land_only_on_observed: true      # 착륙은 높이를 아는 칸에만 (못 본 장애물 윗면에 내리는 것을 막는다)
       fly_only_over_observed: true     # 비행도 높이를 아는 칸 위로만. 못 본 곳은 지상으로 가서 센서로 본다
 

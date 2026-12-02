@@ -24,7 +24,7 @@ mode_manager:
     battery_safety_margin: 1.2  # 20% 여유 = 1.2배
 
     # 비행 거리 상한 — 한 번에 최대 비행 가능 거리
-    max_flight_distance: 5.0  # meters
+    max_flight_distance: 15.0  # m — SSOT: robot_physical.yaml
 
     # 천장 여유 최소값 — 로봇 상단 기준
     min_ceiling_clearance: 0.5  # meters

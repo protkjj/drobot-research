@@ -226,7 +226,7 @@ void HybridAStarPlanner::configure(
   // 11-29 시뮬에서 이륙점 0.31 m 앞에 서 5.26 m 가 됐다. SSOT 값(5.0)은 그대로 두고
   // 계획에서만 margin 을 뺀다.
   spec_params_.max_flight_distance = std::max(
-    0.0, getD(node, p + "max_flight_segment", 5.0) -
+    0.0, getD(node, p + "max_flight_segment", 15.0) -
     getD(node, p + "flight_segment_margin", 0.0));
   spec_params_.flight_distance_bin = getD(node, p + "flight_distance_bin", 0.25);
   // 비행 중 몸체 반경 — 0 이면 중심 칸만 본다 (ProblemSpec::Params 주석)
@@ -290,6 +290,12 @@ void HybridAStarPlanner::configure(
             "HybridAStarPlanner: 알 수 없는 objective '" + objective_name_ +
             "' — 가능한 값: energy / distance");
   }
+  // 거리 목적에도 여유 페널티를 더하는가 (energy_model.hpp 의 Objective 주석).
+  // energy 목적에는 상관없다.
+  energy_.setDistanceClearance(getB(node, p + "distance_clearance", false));
+  // 그때는 비행 구간에도 같은 여유를 붙인다 — 경로 전체에 (ProblemParams::air_clearance).
+  spec_params_.air_clearance =
+    energy_.objective() == Objective::Distance && energy_.distanceClearance();
 
   // 지형 소스 — 등급은 ElevationLayer 자체 격자에서, 충돌은 master 에서 읽는다
   // (LayerTerrainSource, COST_HEIGHT_CONTRACT.md 의 (b-0)).
@@ -365,11 +371,13 @@ void HybridAStarPlanner::configure(
 
   RCLCPP_INFO(
     logger_,
-    "HybridAStarPlanner '%s' 설정 완료: modal=%s, objective=%s, timeout=%.2fs, "
+    "HybridAStarPlanner '%s' 설정 완료: modal=%s, objective=%s, 거리목적_여유=%s, timeout=%.2fs, "
     "flight_clearance=%.2fm, z_max=%.2fm, 통과가능 h<=%.2fm, "
     "로버 통과높이<=%.2fm, 비행 1구간<=%.2fm(%u구간), corner_check=%s, 지형=%s, 착륙=%s, 비행=%s, "
     "여유>=%.2fm(이륙 %.2fm, 착륙 %.2fm, 비용 %.2f/m, %.1fm 까지), 비행 몸체 반경 %.2fm",
-    name_.c_str(), modal_name_.c_str(), objective_name_.c_str(), timeout_s_,
+    name_.c_str(), modal_name_.c_str(), objective_name_.c_str(),
+    energy_.distanceClearance() ? "on" : "off",
+    timeout_s_,
     spec_params_.flight_clearance,
     spec_->zMax(), spec_->hLimit(), spec_->roverHLimit(),
     spec_params_.max_flight_distance, spec_->numFlightBins(),
@@ -744,6 +752,9 @@ bool HybridAStarPlanner::segmentCost(
     a.z - spec_->terrain(amx, amy), b.z - spec_->terrain(bmx, bmy));
 
   out = energy_.airMoveHorizontal(d, clr);
+  if (spec_params_.air_clearance) {   // 탐색의 공중 간선과 같은 규칙 (ProblemParams::air_clearance)
+    out.clearance_penalty = spec_->segmentClearancePenalty(a.x, a.y, b.x, b.y);
+  }
   return true;
 }
 
