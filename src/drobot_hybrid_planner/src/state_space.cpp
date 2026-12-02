@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <set>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -641,7 +642,147 @@ double ProblemSpec::heuristic(const State & s, const State & goal) const
   const double d_cells = params_.allow_diagonal ?
     (dx + dy) + (kSqrt2 - 2.0) * std::min(dx, dy) :
     (dx + dy);
-  return unit_cost_min_ * d_cells * costmap_->getResolution();
+  const double octile = unit_cost_min_ * d_cells * costmap_->getResolution();
+  if (h_map_.empty()) {return octile;}
+  const size_t idx = static_cast<size_t>(s.my) * costmap_->getSizeInCellsX() + s.mx;
+  const float hm = (s.mode == AIR && !h_air_.empty()) ? h_air_[idx] : h_map_[idx];
+  return std::max(octile, static_cast<double>(hm));   // 무한대면 그대로 — 닿을 수 없는 칸
+}
+
+void ProblemSpec::buildHeuristicMap(const State & goal)
+{
+  // 두 층 (지상 · 공중) 하한 지도 — 헤더 주석. 상태 (칸, 층) 에서 목표(목표 칸, 지상)까지의 하한을
+  // 거꾸로 Dijkstra 로 구한다. 실제 간선과 같은 조건의 간선만 두고, 비용은 각 간선의 최소값:
+  //   지상 이동 a -> b   groundOk(b)                         거리 x 지상 단가
+  //   공중 이동 a -> b   b 위를 가장 높은 고도로 날 수 있음
+  //                      거리 x 비행 단가 (ground effect 없음)
+  //   이륙 (c, 지상) -> (c, 공중)  takeoffOk(c) · c 위를 날 수 있음
+  //                      고도 후보 중 가장 싼 이륙 비용
+  //   착륙 (c, 공중) -> (c, 지상)  landingOk(c) · 고도 후보 중 가장 싼 착륙 비용
+  // 이착륙이 들어가므로, 지상으로 돌아갈 길이 없는 곳에서만 그 비용이 하한에 붙는다 (2026-12-02:
+  // 한 층 지도는 이착륙을 0 으로 봐서, 이착륙이 비싼 세트에서 A* 가 날기 전에 지상을 다 펼쳤다).
+  const unsigned int nx = costmap_->getSizeInCellsX(), ny = costmap_->getSizeInCellsY();
+  const size_t n = static_cast<size_t>(nx) * ny;
+  const double res = costmap_->getResolution();
+  const double ground = model_->cost(model_->groundMove(1.0)) * res;
+  const double air = model_->cost(model_->airMoveHorizontal(1.0, 1e3)) * res;
+  const bool drive = allowDrive(), fly = allowFly() && !air_levels_.empty();
+  const double z_top = fly ? air_levels_.back() : 0.0;
+  double to_min = std::numeric_limits<double>::infinity(), land_min = to_min;
+  for (double z : air_levels_) {
+    to_min = std::min(to_min, model_->cost(model_->takeoff(z)));
+    land_min = std::min(land_min, model_->cost(model_->landing(z)));
+  }
+
+  const auto t_start = std::chrono::steady_clock::now();
+  // 칸 성질 (비트): 1 지상으로 들어갈 수 있음 · 2 날 수 있음 · 4 이륙 가능 · 8 착륙 가능
+  std::vector<uint8_t> cell(n, 0);
+  for (unsigned int y = 0; y < ny; ++y) {
+    for (unsigned int x = 0; x < nx; ++x) {
+      uint8_t b = 0;
+      if (drive && groundOk(x, y)) {b |= 1;}
+      if (fly && airOkAtZ(x, y, z_top)) {
+        b |= 2;
+        if (takeoffOk(x, y)) {b |= 4;}
+        if (landingOk(x, y)) {b |= 8;}
+      }
+      cell[static_cast<size_t>(y) * nx + x] = b;
+    }
+  }
+
+  const auto t_cells = std::chrono::steady_clock::now();
+
+  // 입력이 지난번과 같으면 Dijkstra 를 건너뛴다. 하한 지도는 목표 칸 · 칸 성질 · 단가 ·
+  // 이착륙 최소 비용에만 달려 있으므로 이 값들이 모두 같으면 결과도 같다. BT 는 같은 목표로
+  // 약 1 초마다 다시 계획하고, 전역 지도가 사전 지도만이면(본실험) 첫 계획 뒤로는 늘 같다 —
+  // 60 x 40 m 에서 매번 약 1 s 를 아낀다 (2026-12-02).
+  uint64_t key = 1469598103934665603ull;   // FNV-1a
+  const auto mix = [&key](const void * p, size_t len) {
+      const auto * b = static_cast<const unsigned char *>(p);
+      for (size_t k = 0; k < len; ++k) {
+        key = (key ^ b[k]) * 1099511628211ull;
+      }
+    };
+  mix(cell.data(), cell.size());
+  const size_t goal_idx = static_cast<size_t>(goal.my) * nx + goal.mx;
+  const double params[] = {ground, air, to_min, land_min,
+    static_cast<double>(params_.allow_diagonal),
+    static_cast<double>(goal_idx), static_cast<double>(nx), static_cast<double>(ny)};
+  mix(params, sizeof(params));
+  if (!h_map_.empty() && key == h_key_) {
+    h_reused_ = true;
+    h_cells_ms_ = std::chrono::duration<double, std::milli>(t_cells - t_start).count();
+    h_search_ms_ = 0.0;
+    return;
+  }
+  h_reused_ = false;
+  h_key_ = key;
+  constexpr float kInf = std::numeric_limits<float>::infinity();
+  h_map_.assign(n, kInf);
+  h_air_.assign(n, kInf);
+  if (!inBounds(goal.mx, goal.my)) {return;}
+  // 노드 번호: 지상 = i, 공중 = n + i. 큐 항목은 8 바이트 (float 거리 · 32 비트 번호) —
+  // 60 x 40 m 지도에서 노드가 약 190 만 개라, 16 바이트 항목(double · size_t)일 때
+  // Dijkstra 가 1.4 s 걸렸다 (2026-12-02).
+  struct Item
+  {
+    float d;
+    uint32_t node;
+    bool operator>(const Item & o) const {return d > o.d;}
+  };
+  std::vector<Item> heap_store;
+  heap_store.reserve(n / 2);
+  std::priority_queue<Item, std::vector<Item>, std::greater<Item>> open(
+    std::greater<Item>(), std::move(heap_store));
+  std::vector<float> dist(2 * n, kInf);
+  const size_t g = static_cast<size_t>(goal.my) * nx + goal.mx;
+  dist[g] = 0.0f;
+  open.push({0.0f, static_cast<uint32_t>(g)});
+  const int dirs = params_.allow_diagonal ? 8 : 4;
+  const auto relax = [&](size_t node, float nd) {
+      if (nd < dist[node]) {
+        dist[node] = nd;
+        open.push({nd, static_cast<uint32_t>(node)});
+      }
+    };
+  const float u_ground = static_cast<float>(ground), u_air = static_cast<float>(air);
+  const float f_to = static_cast<float>(to_min), f_land = static_cast<float>(land_min);
+  while (!open.empty()) {
+    const Item top = open.top();
+    open.pop();
+    const size_t node = top.node;
+    const float d = top.d;
+    if (d > dist[node]) {continue;}
+    const bool in_air = node >= n;
+    const size_t i = in_air ? node - n : node;
+    const int x = static_cast<int>(i % nx), y = static_cast<int>(i / nx);
+    // (i, 층) 으로 들어오는 실제 간선을 거꾸로 따라간다. 출발 상태 (a, 층) 가 실제로 있을 수 있는
+    // 칸만 넣는다 — 지상은 groundOk, 공중은 날 수 있는 칸. 그 밖의 상태는 탐색에 나오지 않는다.
+    const bool enter = in_air ? (cell[i] & 2) : ((cell[i] & 1) || i == g);
+    if (enter) {
+      const float u = in_air ? u_air : u_ground;
+      const uint8_t need = in_air ? 2 : 1;
+      for (int k = 0; k < dirs; ++k) {
+        const int ax = x + kNeighbors8[k].dx, ay = y + kNeighbors8[k].dy;
+        if (ax < 0 || ay < 0 || ax >= static_cast<int>(nx) || ay >= static_cast<int>(ny)) {
+          continue;
+        }
+        const size_t a = static_cast<size_t>(ay) * nx + ax;
+        if (!(cell[a] & need)) {continue;}
+        relax(in_air ? n + a : a, d + static_cast<float>(kNeighbors8[k].k) * u);
+      }
+    }
+    if (in_air && (cell[i] & 4)) {relax(i, d + f_to);}        // 이륙: (i, 지상) -> (i, 공중)
+    if (!in_air && (cell[i] & 8)) {relax(n + i, d + f_land);}  // 착륙: (i, 공중) -> (i, 지상)
+  }
+  const auto t_end = std::chrono::steady_clock::now();
+  h_cells_ms_ = std::chrono::duration<double, std::milli>(t_cells - t_start).count();
+  h_search_ms_ = std::chrono::duration<double, std::milli>(t_end - t_cells).count();
+  // float 로 담으며 반올림으로 하한을 넘지 않게 아주 조금 깎는다
+  for (size_t i = 0; i < n; ++i) {
+    if (std::isfinite(dist[i])) {h_map_[i] = dist[i] * 0.9999f;}
+    if (std::isfinite(dist[n + i])) {h_air_[i] = dist[n + i] * 0.9999f;}
+  }
 }
 
 }  // namespace drobot_hybrid_planner

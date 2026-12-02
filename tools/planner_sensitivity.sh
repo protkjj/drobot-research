@@ -43,6 +43,8 @@ TRADES=${TRADES:-keep}  # "w_energy:w_time ..." — keep 이면 세트 값 그�
 OVERRIDES=${OVERRIDES:-}
 # 전역 지도 크기 "가로 세로" (m) — 30 x 20 m 보다 큰 공개 맵용 (예: GLOBAL_SIZE="60 40"). 원점은 그대로 (-2, -2)
 GLOBAL_SIZE=${GLOBAL_SIZE:-}
+# GridBased 플래너 파라미터 덮어쓰기 "키=값 ..." (예: PLANNER_PARAMS="heuristic_map=false log_alternative=false")
+PLANNER_PARAMS=${PLANNER_PARAMS:-}
 WORK=$(mktemp -d)
 OUT=$REPO/dumps/sensitivity_$(date +%Y%m%d_%H%M%S).tsv
 mkdir -p "$REPO/dumps"
@@ -71,6 +73,14 @@ for W in $WORLDS; do for E in $SETS; do for CW0 in $WEIGHTS; do for TR in $TRADE
       -e "s#^      clearance_weight: [0-9.]* #      alternative_timeout: 8.0\n      clearance_weight: $CW #" \
       "$SRC" > "$P"
   # 플래너는 timeout 을 실수로만 받는다 — TIMEOUT=20 이면 'timeout: 20' 이 정수라 플래너가 안 뜬다
+  for kv in $PLANNER_PARAMS; do
+    k=${kv%%=*}; v=${kv#*=}
+    if grep -q "^      $k:" "$P"; then
+      sed -i "s#^      $k: .*#      $k: $v#" "$P"
+    else
+      sed -i "s#^\(      timeout: .*\)#\1\n      $k: $v#" "$P"
+    fi
+  done
   if [ -n "$GLOBAL_SIZE" ]; then
     read -r GW GH <<< "$GLOBAL_SIZE"
     sed -i -e "s#^      width: 30\$#      width: $GW#" -e "s#^      height: 20\$#      height: $GH#" "$P"
@@ -143,7 +153,9 @@ else:
 # 고른 경로의 지상 · 비행 수평 거리 (계획 로그의 '지상 X m (…) 비행 Y m')
 L = re.search(r"지상 ([\d.]+) m \([^)]*\) 비행 ([\d.]+) m", txt[plan.start():plan.end() + 300])
 lens = f" Lg={L.group(1)} La={L.group(2)}" if L else ""
-print(f"{w}\t{e}\t{cw}\t{choice}\tC={C} E={E} T={T} 여유={clr}{lens}\t{dt}\t{a}")
+N = re.search(r"(\d+) 노드 확장", txt[plan.start():plan.end()])
+lens += f" N={N.group(1)}" if N else ""
+print(f"{w}\t{e}\t{cw}\t{choice}\tC={C} E={E} T={T} 전환={sw} 여유={clr}{lens}\t{dt}\t{a}")
 PY
 done; done; done; done
 rm -rf "$WORK"

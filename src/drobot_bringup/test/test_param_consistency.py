@@ -594,7 +594,12 @@ def test_global_map_grows_only_for_maps_that_do_not_fit():
         assert -2.0 + w >= x_max + margin - 1e-9 and -2.0 + h >= y_max + margin - 1e-9, m.stem
         if (w, h) != (30, 20):
             grown[m.stem] = (w, h)
-    assert all(k.startswith('scn_wc_') for k in grown), f'공개 맵이 아닌데 전역 지도가 바뀐다: {sorted(grown)}'
+    # 우회 사다리 76 · 86 · 101 · 111 (2026-12-02) 은 블록 높이를 키운 긴 사다리라 30 x 20 m 를 넘는다 — 국면 지도의
+    # 63 m 너머를 재는 새 맵이고 기존 실험에는 쓰이지 않는다. 66 m 까지의 사다리는 그대로여야 한다.
+    long_ladders = {'scn_ladder_76', 'scn_ladder_86', 'scn_ladder_101', 'scn_ladder_111'}
+    assert all(k.startswith('scn_wc_') or k in long_ladders for k in grown), \
+        f'공개 맵 · 긴 사다리가 아닌데 전역 지도가 바뀐다: {sorted(grown)}'
+    assert 'scn_ladder_66' not in grown and 'scn_loop' not in grown
     # 공개 맵 가운데 그대로 들어가는 것은 SC4 (26.2 x 13.8 m) 와 그 변형뿐이다
     assert 'scn_wc_sc4' not in grown and 'scn_wc_sc4_blocked' not in grown
     assert grown['scn_wc_sc8'] == (34, 25) and grown['scn_wc_rp2'] == (60, 41)

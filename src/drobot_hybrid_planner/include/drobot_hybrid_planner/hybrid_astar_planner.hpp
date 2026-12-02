@@ -225,6 +225,15 @@ private:
   /// 목표가 바뀐 첫 계획에서 대안(지상만 / 비행 포함) 비용을 한 번 계산해 로그로 남긴다.
   /// 탐색을 한 번 더 하므로 그 계획만 늦어진다 (alternative_timeout 까지).
   bool log_alternative_ = true;
+  /// 장애물을 아는 하한 지도를 어림값으로 쓴다 (ProblemSpec::buildHeuristicMap). 끄면 옥타일 하한.
+  /// 기본은 끈다 (2026-12-02 비교): 벽을 돌아가는 맵에서 확장 노드 26~57 % 감소(scn_loop · 사다리 ·
+  /// 미로), 격자 비용은 그대로(최적성 유지). 그러나 가장 느린 hard_corridor(3.3 s) ·
+  /// wc_sc8_x15_low(8 s)는
+  /// 그대로였고 — 날아 넘을 장애물이 많아 하한이 옥타일과 비슷, 시간은 공중 상태 펼치기에
+  /// 든다 — 60 x 40 m 지도에서는 만드는 데 0.3 s 가 더 든다.
+  /// 켜면 동점 경로가 바뀌어 스무딩 뒤 C 가 ±1 % 흔들린다.
+  bool heuristic_map_ = false;
+  double heuristic_map_ms_ = 0.0;   ///< 지난 계획에서 하한 지도를 만드는 데 걸린 시간 (로그용)
   double alternative_timeout_ = 2.0;
   bool have_alt_goal_ = false;
   /// '해 없음' 이면 그 순간의 지도·탐색 범위를 여기에 남긴다 (dumpFailure). 빈 값이면 끔.
