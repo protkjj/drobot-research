@@ -135,6 +135,7 @@ reads drift apart.
 | `max_flight_segment` | m | Longest horizontal distance of one flight (take-off to landing). Zero or less means no limit. Must match the limit of the flight executor |
 | `flight_segment_margin` | m | Plans stay this much below the limit, to allow for where the robot actually stops before take-off |
 | `flight_distance_bin` | m | Bin width used to merge states by distance flown. The limit itself is checked with the exact distance |
+| `heuristic_map` | — | Build an obstacle-aware lower bound for the search: a backward Dijkstra over a ground layer and an air layer that charges take-off and landing only where flying is unavoidable. Cuts expanded states by 46–87 % on maps with detours; on ground-only maps it costs the time to build the map (0.1–0.3 s on 30 x 20 m), and ties may be broken differently. Off by default |
 | `land_only_on_observed` | — | Land only on cells whose height is known |
 | `fly_only_over_observed` | — | Fly only over cells whose height is known; unknown areas are approached on the ground |
 | `min_ground_clearance` | m | Cells closer than this to a cell the rover cannot stand on are not driven or landed on |
