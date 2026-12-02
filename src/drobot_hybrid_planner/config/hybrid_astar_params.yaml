@@ -1,12 +1,18 @@
-# Hybrid A* 플래너 파라미터
-# Nav2 GlobalPlanner 플러그인으로 로드 시 사용
-# 모든 파라미터는 실험 시 sweep 가능하도록 yaml로 분리
+# drobot_hybrid_planner::HybridAStarPlanner — 파라미터 예제
 #
-# 알고리즘 선택 근거: benchmark/RESEARCH_LOG.md
-#   3D 상태공간 (x, y, mode) 에서 A*가 2초 제약 안에 최적해를 낸다 (0.12~1.00초).
-#   RRT*는 같은 시간에 근사해이고 실행마다 결과가 다르다 (표준편차 0.25~0.73).
-#   해 품질 차이는 1~3%로 작지만, 최적성 보장 / 결정론적 재현성 /
-#   튜닝 부담이 적다는 점에서 A*를 택했다.
+# planner_server 에 그대로 넣을 수 있는 꼴이다. 값은 이 저장소의 시뮬 실험이 쓰는 값이다
+# (drobot_bringup/config/navigation/nav2_params_hybrid*.yaml 의 GridBased 블록). 두 쪽이 다르면
+# drobot_bringup/test/test_param_consistency.py 가 실패한다. 그 테스트는 여기 적힌 키를 플래너가
+# 실제로 읽는지, 플래너가 읽는 키가 여기 다 있는지도 본다.
+#
+# 알아 둘 것
+#   - 에너지 모델은 이 블록 밖이다: planner_server.ros__parameters.energy_model 아래에 둔다
+#     (GridBased 아래가 아니다). 값은 같은 폴더의 energy_params*.yaml.
+#   - 코드의 기본값은 이 파일과 다르다. 여유 거리(min_*_clearance) · clearance_weight · air_body_radius ·
+#     flight_segment_margin 의 기본값은 0 이고 prune_air_levels 의 기본값은 false 다.
+#     파라미터 없이 띄우면 벽에 붙는 경로가 나온다 — 이 블록을 통째로 가져다 쓸 것.
+#   - 탐색은 A* 다. 휴리스틱은 옥타일 거리 x 그 목적의 가장 싼 1 m 단가로 고정이다 (파라미터 없음).
+#     알고리즘을 고른 근거는 benchmark/RESEARCH_LOG.md.
 
 planner_server:
   ros__parameters:
@@ -16,111 +22,104 @@ planner_server:
       plugin: "drobot_hybrid_planner::HybridAStarPlanner"
 
       # ===== 종료 조건 =====
-      # Nav2 글로벌 플래너 응답 시간 제약. 벤치마크에서 A*는
-      # 최대 맵(24x16m, 격자 10cm)에서도 1.00초에 완료했다.
-      timeout: 2.0                     # seconds
-      max_expansions: 2000000          # 타임아웃 백스톱 (상태수 상한)
-      failure_dump_dir: ""             # 해 없음이면 그 순간 지도·탐색 범위를 여기에 (빈 값 = 끔). 보기: tools/plan_failure_view.py
-      failure_dump_max: 20             # 한 번 띄울 때 최대 덤프 수
+      # 계획 한 번에 쓸 수 있는 시간과 펼칠 수 있는 상태 수. 둘 중 하나를 넘으면 '해 없음' 이다.
+      # 이 저장소의 기본 맵(20 x 6 m ~ 27 x 17 m, 격자 5 cm)은 이 값으로 돌렸다. 큰 맵은 더 준다 — 공개 맵(최대 57 x 37 m)은
+      # timeout 8~12 s 로 돌렸다. 넘어야만 하는 벽이 목표 가까이에 있으면 출발 쪽을 거의 다 펼친 뒤에야
+      # 답이 나온다 (창고 맵의 사무실 문을 막은 후보에서 계획 한 번에 12~13 s, 170~190 만 상태).
+      timeout: 2.0                     # s
+      max_expansions: 2000000
 
       # ===== 이동 방식 (modal) =====
-      # 장애물을 만났을 때 '어떻게 넘어가느냐'로 나뉜다.
-      #
       #   modal          주행   밟고넘기   비행
       #   ------------------------------------
       #   rover_detour    O       X        X    장애물을 피해 돌아간다
-      #   rover_climb     O       O        X    낮은 장애물은 타고 넘는다
-      #   hybrid          O       X        O    드론으로 전환해 날아 넘는다
+      #   rover_climb     O       O        X    낮은 장애물은 타고 넘는다 (energy_model.climb_mode.max_height 까지)
+      #   hybrid          O       X        O    날아 넘을 수 있다 (기본)
       #   drone_only      X       X        O    바퀴로 움직이지 않는다 (출발에서 뜨고 목표에 내린다)
-      #
-      # 넷이 같은 비용 함수를 쓰므로 결과를 직접 비교할 수 있다.
-      # 밟고넘기 한계 높이는 energy_params.yaml 의 climb_mode.max_height (0.7m).
-      # 비행 한 구간 거리 제약이 걸려 있으면 그 거리마다 내렸다 다시 뜬다 — 한 번에 날게 하려면
-      # max_flight_segment 를 0 으로 둔다.
-      #
-      # 주의: 이 값을 바꾸면 같은 맵에서도 완전히 다른 경로가 나온다.
-      #       modal 들의 에너지를 비교하는 게 실험의 목적이므로,
-      #       실험 스크립트가 이 파라미터만 바꿔가며 실행하는 구조를 쓴다.
+      # 넷이 같은 비용 함수를 쓰므로 결과를 바로 비교할 수 있다. 모르는 값이면 경고하고 hybrid 로 돈다.
+      # 한 번에 날 수 있는 거리(max_flight_segment)가 걸려 있으면 drone_only 는 그 거리마다 내렸다 다시 뜬다 —
+      # 한 번에 날게 하려면 max_flight_segment 를 0 으로 둔다.
       modal: "hybrid"
 
-      # ===== 탐색 목적 (2026-11-29) =====
-      # 탐색이 줄이는 값. 에너지 세트와 별개다 — 고른 경로의 E·T 는 어느 목적이든
-      # 같은 에너지 세트로 계산해 로그에 찍힌다 (거리로 고르고 에너지로 잰다).
-      #   energy    제안 방식: wE·E + wS·전환 + wT·T
-      #   distance  최단거리: 지상 + 비행 수평 + 이착륙으로 오르내린 수직 거리
-      # 거리 목적에는 경로 여유 비용(clearance_weight)을 더하지 않는다 — 최소 여유 제약은 그대로다.
-      # 길이가 같으면 덜 나는 경로를 고른다. 모르는 값이면 플래너가 설정 단계에서 멈춘다.
+      # ===== 탐색 목적 (objective) =====
+      # 탐색이 줄이는 값이다. 고른 경로의 에너지 · 시간은 어느 목적이든 같은 에너지 모델로 계산해 로그에 찍는다.
+      #   energy    wE x 에너지 + wS x 전환 + wT x 시간 (energy_model.cost_weights)
+      #   distance  지상 거리 + 비행 수평 거리 + 이착륙으로 오르내린 수직 거리. 길이가 같으면 덜 나는 쪽
+      # distance 에는 경로 여유 비용(clearance_weight)을 더하지 않는다 — 최소 여유 제약은 그대로다.
+      # 모르는 값이면 플래너가 설정 단계에서 멈춘다.
       objective: "energy"
 
-      # ===== 상태공간 =====
-      # 3D: (x, y, mode).  mode = 0(ground) / 1(air)
-      # 비행 고도는 탐색 변수가 아니라 '지형높이 + flight_clearance'로 자동 결정된다.
-      #
-      # 4D (x, y, z, mode)로 확장하면 고도를 최적화할 수 있고
-      # 통과 가능 장애물 높이가 0.95m -> 1.55m 로 넓어지지만,
-      # 상태공간이 25만~277만 노드가 되어 A*가 2초 제약을 지키지 못한다
-      # (가장 거친 z해상도 0.5m에서도 3.75~4.97초). 확장 시 알고리즘 재검토 필요.
-      state_space_dimension: 3
-
-      # ===== 이웃 생성 =====
-      # 8방향 이동. 대각선 이동 시 인접한 두 직교 셀이 모두 통과 가능해야 한다
-      # (corner-cutting 방지 — 이 검사가 없으면 벽 모서리를 관통하는 경로가 나온다)
-      allow_diagonal: true
-      check_diagonal_corners: true     # false로 두면 물리적으로 불가능한 경로 발생
-
-      # ===== 비행 제약 =====
-      # 비행 고도 = 장애물 높이 + flight_clearance
-      flight_clearance: 0.8            # m — 장애물 위 최소 여유
-      # 주의: energy_params.yaml 의 ground_effect.activation_height(0.5)보다 크면
-      #       ground effect 보정이 영원히 발동하지 않는다. 현재가 그 상태다.
-
-      # 한 번의 비행 구간 최대 수평 거리 (이륙~착륙). 0 이하면 제한 없음.
-      # 인터페이스 규약 SSOT max_flight_distance — mode_manager 도 같은 값으로 검사한다.
-      max_flight_segment: 5.0          # meters
-      # 탐색 상태에서 비행 거리를 묶는 구간 폭. 제약은 정확한 거리로 걸고,
-      # 이 폭은 상태공간 크기(5.0/0.25 = 20배)와 최적성 손실 사이의 절충이다.
-      flight_distance_bin: 0.25        # meters
-
       # ===== 지형을 어디서 읽나 (COST_HEIGHT_CONTRACT.md) =====
-      # 등급(free/rover/fly_over/impassable)은 이 레이어의 자체 격자에서 읽고,
-      # master costmap 은 충돌(INSCRIBED 253 · LETHAL 254) 판정에만 쓴다.
-      # master 에서 등급을 읽으면 inflation 이 지형으로 읽힌다 — 이 저장소
-      # 설정에서 벽 옆 0.45 m 가 '날아야 하는 땅' 이 됐다.
-      # 이 이름의 레이어가 없으면 master 로 떨어지며 경고한다.
-      terrain_layer: "elevation_layer"
-      # 착륙은 카메라가 본 칸에만. 주행은 미관측을 평지로 보고 들어간다.
-      # 못 본 장애물 윗면이 평지로 보여 그 위에 착륙하던 것을 막는다.
-      land_only_on_observed: true
+      # 지형 등급(free / rover / fly_over / impassable)은 terrain_layer 의 자체 격자에서 읽고,
+      # master costmap 은 충돌(INSCRIBED 253 · LETHAL 254) 판정에만 쓴다. master 에서 등급을 읽으면
+      # inflation 이 지형으로 읽힌다. 이 이름의 레이어가 없으면 master 로 떨어지며 경고한다.
+      terrain_layer: "elevation_layer"         # drobot_costmap_2_5d::ElevationLayer
+      # 비행 고도는 이 레이어의 실제 높이로 정한다 (없으면 등급 대표값으로 떨어지며 경고). 빈 값이면 끈다.
+      height_layer: "elevation_height"         # drobot_costmap_2_5d::ElevationHeightLayer
+      height_unit: 0.01                        # m — 높이 레이어의 한 눈금. 그 레이어의 height_unit 과 같아야 한다
+      rover_traversable_max: 0.15              # m — 이 이하는 지상으로 지나간다 (레이어의 같은 이름 값과 같게)
+      flyover_representative_height: 0.60      # m — 높이 레이어가 없을 때 fly_over 등급을 이 높이로 본다
 
-      # 경로 여유 — 이 modal 의 로버가 설 수 없는 칸까지의 거리로 판정한다 (state_space.hpp).
-      # 밟고넘기에서는 0.7 m 이하 장애물이 '설 수 있는 곳' 이라 여유를 두지 않는다.
-      min_ground_clearance: 0.30       # m — 이보다 가까운 칸은 주행·착륙 불가 (footprint 0.45 m: 내접 0.225 ~ 외접 0.318)
-      clearance_weight: 1.0            # 장애물 바로 옆에서 1 m 당 더하는 비용 (지상 주행 1 m 가 약 0.8)
-      clearance_decay: 2.0             # 1/m — global inflation 의 cost_scaling_factor 와 같은 값
-      clearance_range: 1.0             # m — 이보다 멀면 비용 0 (global inflation_radius 와 같은 값)
+      # ===== 비행 =====
+      # 비행 고도 = 지나가는 칸들의 높이 + flight_clearance. 탐색 변수가 아니라 지형에서 정해진다.
+      flight_clearance: 0.8            # m — 장애물 위 여유
+      ceiling_height: 2.5              # m — 천장. 이보다 높이 날아야 하는 곳은 넘지 못한다
+      air_body_radius: 0.35            # m — 비행 중 몸체 반경. 이 안의 모든 칸 위로 여유를 둔다
+      # 높이가 1 cm 단위라 고도 후보가 많다. 이 간격으로 올림해 묶는다 (상태 수를 줄인다).
+      air_level_step: 0.10             # m
+      # 더 낮은 후보로 이미 넘을 수 있는 높이에는 후보를 만들지 않는다. 장애물 위 ground effect 비용 때문에
+      # 더 높이 나는 편이 싼 드문 경우는 놓친다.
+      prune_air_levels: true
+      # 한 번의 비행(이륙~착륙)의 최대 수평 거리. 0 이하면 제한 없음.
+      # 비행을 실행하는 쪽(mode_manager 의 max_flight_distance)과 같은 값이어야 한다.
+      max_flight_segment: 5.0          # m
+      flight_segment_margin: 0.10      # m — 계획은 이만큼 짧게 (5.0 - 0.10 = 4.9 m). 이륙 정지 위치 오차 여유
+      # 탐색 상태에서 비행 거리를 묶는 구간 폭. 제약은 정확한 거리로 걸고, 이 폭은 상태 수와 최적성 사이의 절충이다.
+      flight_distance_bin: 0.25        # m
+      land_only_on_observed: true      # 착륙은 높이를 아는 칸에만 (못 본 장애물 윗면에 내리는 것을 막는다)
+      fly_only_over_observed: true     # 비행도 높이를 아는 칸 위로만. 못 본 곳은 지상으로 가서 센서로 본다
 
-      # 최대 상승/하강 각도 — 격자 해상도와 무관하게 물리 제약으로 정의한다.
-      # 격자 칸수로 제한하면 해상도에 따라 실질 경사가 달라지는 버그가 생긴다.
-      max_climb_angle: 45.0            # degrees
+      # ===== 경로 여유 =====
+      # 이 modal 의 로버가 설 수 없는 칸까지의 거리로 판정한다 (state_space.hpp).
+      # rover_climb 에서는 타고 넘는 장애물이 '설 수 있는 곳' 이라 여유를 두지 않는다.
+      # 전역 지도를 미리 준 높이맵만으로 만들 때(센서를 넣지 않을 때) 이 저장소의 launch 는
+      # min_ground_clearance 를 두 칸 늘려 0.40 m 로 쓴다 (navigation.launch.py 의 global_sensors:=false).
+      min_ground_clearance: 0.30       # m — 이보다 가까운 칸은 주행 · 착륙 불가. 로봇의 footprint 에 맞춰 정한다
+      min_landing_clearance: 0.45      # m — 착륙점은 더 넓게: 제자리 회전 반경 + 여유
+      min_takeoff_clearance: 0.45      # m — 이륙점도 착륙과 같게
+      clearance_weight: 1.0            # 장애물 바로 옆에서 1 m 당 더하는 비용 (objective: energy 일 때만)
+      clearance_decay: 2.0             # 1/m — 전역 inflation 의 cost_scaling_factor 와 같은 값
+      clearance_range: 1.0             # m — 이보다 멀면 비용 0 (전역 inflation_radius 와 같은 값)
 
-      # ===== 휴리스틱 =====
-      # admissible 해야 최적성이 보장된다.
-      # 지상 주행 단가(가장 싼 이동 수단)로 하한을 잡는다:
-      #   alpha * ground_wh_per_m + gamma / ground_speed
-      # 8방향 이동이므로 옥타일 거리를 쓴다 (유클리드보다 타이트).
-      heuristic_type: "octile"         # octile / euclidean / manhattan
-      # 1.0 초과로 두면 weighted A* (빠르지만 최적성 포기).
-      # 벤치마크에서 A*가 시간 여유가 충분했으므로 1.0을 쓴다.
-      heuristic_weight: 1.0
+      # ===== 이웃 =====
+      # 8 방향. 대각선으로 갈 때는 옆의 두 직교 칸이 모두 지나갈 수 있어야 한다.
+      allow_diagonal: true
+      check_diagonal_corners: true     # false 면 벽 모서리를 뚫는 경로가 나온다
 
-      # ===== 경로 최적화 =====
-      # 격자 A*는 이동 각도가 45도 배수로 제한되므로 후처리가 필요하다.
-      # 스무딩 없이는 연속 공간 플래너 대비 약 5% 손해를 본다.
+      # ===== 출발 · 목표 =====
+      start_relax_radius: 0.35         # m — 출발점 주변의 INSCRIBED 를 막지 않는 반경
+      goal_tolerance: 0.5              # m — 목표 칸이 막혔으면 이 반경 안에서 대신 쓸 칸을 찾는다
+
+      # ===== 경로 다듬기 =====
+      # 격자 경로는 45 도 단위로 꺾인다. 꺾이는 점을 줄인 뒤 costmap 해상도 간격으로 다시 촘촘히 채워 낸다.
+      # 이착륙 지점은 건너뛰지 않는다.
       smooth_path: true
       smoothing_max_passes: 30
-      # 모드 전환 지점(이/착륙)은 스무딩으로 건너뛰지 않는다.
-      # 이착륙은 '같은 위치에서만' 허용되는 전이라, 잘라내면 무효 경로가 된다.
 
-      # ===== 디버그 =====
-      publish_expansions: false        # true면 탐색 확장 노드를 마커로 퍼블리시
+      # ===== 비행 중 =====
+      # 비행 구간(mode_topic 의 상태가 STOPPING · TAKING_OFF · FLYING · LANDING)에는 새로 계획하지 않고
+      # 지난 경로를 그대로 돌려준다. mode_stale_timeout 동안 상태가 오지 않으면 지상으로 본다.
+      hold_during_flight: true
+      mode_topic: "/mode_state"        # std_msgs/String
+      mode_stale_timeout: 1.0          # s
+
+      # ===== 내보내는 것 · 기록 =====
       publish_mode_switch_plan: true   # /mode_switch_points (drobot_msgs/ModeSwitchPlan)
+      # 목표가 바뀐 첫 계획에서 대안(지상만 / 비행 포함)의 비용을 한 번 더 계산해 로그에 남긴다.
+      # 탐색을 한 번 더 하므로 그 계획만 늦어진다 (alternative_timeout 까지).
+      log_alternative: true
+      alternative_timeout: 2.0         # s
+      # '해 없음' 이면 그 순간의 지도 · 탐색 범위를 이 폴더에 남긴다 (실행 위치 기준). 빈 값이면 끈다.
+      # 이 저장소의 실험 설정은 "dumps/planfail" 이다. 보기: tools/plan_failure_view.py
+      failure_dump_dir: ""
+      failure_dump_max: 20             # 한 번 띄워서 남기는 최대 수 (디스크 보호)

@@ -196,6 +196,15 @@ class ModeManager(Node):
         self.create_subscription(Float32, "/energy/air_power", self._on_air_power, 10)
         # 플래너의 실제 경로 — 비행을 이착륙점 직선이 아니라 공중 경로대로 하려고 (2026-11-29)
         self.last_plan_poses: list[tuple[float, float, float]] = []
+        self.plan_path_seq = 0           # /plan 을 받은 횟수 — 이륙을 미룬 뒤 새 /plan 이 왔는지 본다
+        # 이륙하려는데 /plan 에 이 비행의 공중 경로가 없으면 새 /plan 을 이만큼 기다린다 (s, 0 = 안 기다림).
+        # 왜: 출발점이 곧 이륙점이면(drone_only) 계획(/mode_switch_points)을 받은 바로 다음 /odom 에서
+        #   이륙한다. 플래너는 전환점을 경로보다 먼저 내므로, 그때 planner_server 가 같은 계획의 /plan 을
+        #   아직 내지 않았을 수 있다. 그러면 벽을 돌아가는 공중 경로 대신 이착륙점 직선으로 날았다
+        #   (2026-12-02 public_20261202 scn_wc_sc3_blocked drone_only r2 — 벽 쪽으로 밀려 옆 오차 0.6 m
+        #   로 비행 중단, 목표 실패. 이번 배치들에서 직선 비행 4 회, 모두 drone_only).
+        self.air_route_wait = float(p("air_route_wait", 2.0).value)
+        self.pending_flight = None       # (이륙점, x0, y0, 미룰 때의 plan_path_seq, 마감 시각)
         self.create_subscription(NavPath, "/plan", self._on_plan_path, 10)
         # 인터페이스 규약 C -> C: energy_logger 가 내고 여기서 받는다
         self.create_subscription(BatteryState, "/battery_state",
@@ -451,6 +460,9 @@ class ModeManager(Node):
     def _on_plan_path(self, msg: NavPath):
         self.last_plan_poses = [(p.pose.position.x, p.pose.position.y, p.pose.position.z)
                                 for p in msg.poses]
+        self.plan_path_seq += 1
+        if self.pending_flight is not None:
+            self._resume_pending_flight()
 
     def _on_odom(self, msg: Odometry):
         self.state_pub.publish(String(data=self.tracker.state))
@@ -463,6 +475,12 @@ class ModeManager(Node):
         self.latest_state = self._odom_state(msg)
         p0 = msg.pose.pose.position
         self.odom_meas = (p0.x, p0.y, self.yaw, self._now())
+
+        # 공중 경로를 기다리며 미뤄 둔 이륙 (air_route_wait). 상태는 TAKING_OFF 라 Nav2 는 멈춰 있다.
+        # 새 /plan 이 오지 않아도 마감이 지나면 여기서 이륙한다.
+        if self.pending_flight is not None:
+            self._resume_pending_flight()
+            return
 
         # 비행 중에는 전환 판정을 멈춘다. 백엔드가 자세를 쓰고 있어서
         # 위치가 계속 바뀌고, 그걸 '도달' 로 잘못 읽으면 안 된다.
@@ -578,7 +596,16 @@ class ModeManager(Node):
             else f"  지상 속도 {pct:.1f}% 로 제한 (비행 중)")
 
     # ---------- 비행 실행 ----------
-    def _start_flight(self, up: SwitchPoint, x0: float = math.nan, y0: float = math.nan):
+    def _resume_pending_flight(self):
+        """미뤄 둔 이륙을 시작한다 — 미룬 뒤 새 /plan 이 왔거나 기다릴 시간이 다했으면."""
+        up, x0, y0, seq, deadline = self.pending_flight
+        if self.plan_path_seq == seq and self._now() < deadline:
+            return
+        self.pending_flight = None
+        self._start_flight(up, x0, y0, waited=True)
+
+    def _start_flight(self, up: SwitchPoint, x0: float = math.nan, y0: float = math.nan,
+                      waited: bool = False):
         """이륙점에서 짝 착륙점까지를 한 번에 수행한다.
 
         (x0, y0) 는 로봇이 실제로 멈춘 자리다. 비행은 거기서 시작한다 — 예전에는
@@ -602,6 +629,13 @@ class ModeManager(Node):
         # 플래너의 공중 경로를 따른다. 못 찾으면 예전처럼 직선 (air_route_from_path 주석)
         waypoints, landing_yaw = air_route_from_path(
             self.last_plan_poses, (up.x, up.y), (down.x, down.y))
+        if not waypoints and not waited and self.air_route_wait > 0.0:
+            # 이 계획의 /plan 이 아직 안 왔을 수 있다 (air_route_wait 주석). 직선으로 날기 전에 기다린다.
+            self.pending_flight = (up, x0, y0, self.plan_path_seq, self._now() + self.air_route_wait)
+            self.get_logger().info(
+                f"  /plan 에 이 비행의 공중 경로가 아직 없다 — 새 /plan 을 최대 "
+                f"{self.air_route_wait:.1f} s 기다린다")
+            return
         seg = FlightSegment(
             x0=x0, y0=y0, x1=down.x, y1=down.y,
             altitude=up.flight_altitude, yaw=self.yaw,
@@ -615,7 +649,8 @@ class ModeManager(Node):
                    f", 착륙 방향 {math.degrees(landing_yaw):.0f}°"))
         else:
             self.get_logger().warn(
-                "  /plan 에서 이 비행의 공중 경로를 못 찾았다 — 이착륙점을 직선으로 잇는다")
+                "  /plan 에서 이 비행의 공중 경로를 못 찾았다 — 이착륙점을 직선으로 잇는다"
+                + (" (새 /plan 을 기다린 뒤)" if waited else ""))
         if seg.distance > self.tracker.max_flight_distance + 1e-6:
             self.get_logger().warn(
                 f"  실제 비행 거리 {seg.distance:.2f} m — 1 회 비행 한계 "

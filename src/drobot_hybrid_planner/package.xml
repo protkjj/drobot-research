@@ -3,9 +3,10 @@
 <package format="3">
   <name>drobot_hybrid_planner</name>
   <version>0.1.0</version>
-  <description>Hybrid A* 기반 Nav2 글로벌 플래너 플러그인 (에너지 인식 2.5D 경로 계획)</description>
-  <maintainer email="dongukleokim@gmail.com">leo11dk</maintainer>
+  <description>Energy-aware 2.5D global planner plugin for Nav2 that plans driving and flying together (grid A* over ground and air modes)</description>
+  <maintainer email="233691867+protkjj@users.noreply.github.com">kj</maintainer>
   <license>MIT</license>
+  <author>leo11dk</author>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 

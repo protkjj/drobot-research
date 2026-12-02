@@ -24,7 +24,7 @@ worlds:
   hard_open:        {x: 1.5, y: 8.0, goal_x: 22.5, goal_y: 8.0}
   hard_corridor:    {x: 1.5, y: 8.0, goal_x: 22.5, goal_y: 8.0}
 
-  # 독립연구 통제 맵 (src/drobot_hybrid_planner/scripts/test_maps.py 로 생성)
+  # 독립연구 통제 맵 (benchmark/test_maps/test_maps.py 로 생성)
   # 6x11m 방에 단일 장애물, 높이만 독립변수로 바꾼 6종 + 틈만 바꾼 3종.
   # 시작·목표는 .npz 의 start_m / goal_m 과 같다 — 셋이 어긋나면 안 된다.
   base_map_h0.05:        {x: 2.0, y: 1.0, goal_x: 2.0, goal_y: 10.0}

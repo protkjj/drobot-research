@@ -12,7 +12,7 @@ GPS를 사용할 수 없는 실내 환경에서, 지상 주행과 비행을 모�
 핵심 요소:
 - **2.5D Costmap**: RGB-D + LiDAR 센서 융합으로 높이 정보를 포함한 환경 표현
 - **에너지 인식 비용 함수**: 주행/비행 모드별 에너지 소비를 반영한 경로 비용
-- **Hybrid RRT***: 지상/공중 경로를 통합 탐색하는 Nav2 플래너 플러그인
+- **하이브리드 A\***: 지상/공중 경로를 통합 탐색하는 Nav2 플래너 플러그인
 
 ## 패키지 구조
 
@@ -21,9 +21,12 @@ src/
 ├── drobot_description/      # [유지] URDF, meshes, worlds
 ├── drobot_bringup/          # [유지] launch, Nav2 config
 ├── drobot_controller/       # [유지] teleop keyboard
-├── drobot_costmap_2_5d/     # [신규] RGB-D + LiDAR → 2.5D costmap
+├── drobot_costmap_2_5d/     # [신규] RGB-D + LiDAR → 2.5D costmap 레이어 (C++)
 ├── drobot_energy_model/     # [신규] INA226 에너지 로깅 + 비용 함수
-├── drobot_hybrid_planner/   # [신규] Hybrid RRT* Nav2 플래너 (C++)
+├── drobot_hybrid_planner/   # [신규] 하이브리드 A* Nav2 플래너 (C++)
+├── drobot_nav2_plugins/     # [신규] 비행 중 지상 컨트롤러 · 진전 검사를 멈춰 두는 Nav2 플러그인 (C++)
+├── drobot_msgs/             # [신규] 이륙 · 착륙 지점 메시지
+├── drobot_mode_manager/     # [신규] 계획의 이륙 · 착륙을 시뮬에서 실행
 ├── drobot_experiments/      # [신규] 실험 자동화 + 결과 수집
 ├── px4_msgs/                # [submodule] PX4 메시지 타입 정의
 └── px4-ros2-interface-lib/  # [submodule] PX4-ROS2 인터페이스 라이브러리
@@ -34,10 +37,29 @@ src/
 | `drobot_description` | ament_cmake | URDF, 메시, Gazebo 월드 |
 | `drobot_bringup` | ament_python | 런치 파일, Nav2/SLAM/EKF 설정 |
 | `drobot_controller` | ament_python | 키보드 텔레오퍼레이션 |
-| `drobot_costmap_2_5d` | ament_python | RGB-D 깊이 + LiDAR 센서 융합 → 2.5D costmap 생성 |
+| `drobot_costmap_2_5d` | ament_cmake | RGB-D 깊이 + LiDAR 센서 융합 → 2.5D costmap 레이어 (Nav2 플러그인) |
 | `drobot_energy_model` | ament_python | INA226 에너지 로깅, 주행/비행 에너지 비용 함수 모델링 |
-| `drobot_hybrid_planner` | ament_cmake | Hybrid RRT* Nav2 글로벌 플래너 플러그인 (C++) |
+| `drobot_hybrid_planner` | ament_cmake | 하이브리드 A\* Nav2 글로벌 플래너 플러그인 (C++) |
+| `drobot_nav2_plugins` | ament_cmake | 비행 중 지상 컨트롤러 · 진전 검사를 멈춰 두는 Nav2 플러그인 (C++) |
+| `drobot_msgs` | ament_cmake | 이륙 · 착륙 지점 메시지 (`ModeSwitchPlan`) |
+| `drobot_mode_manager` | ament_python | 계획에 적힌 이륙 · 착륙을 시뮬에서 실행하고 `/mode_state` 를 낸다 |
 | `drobot_experiments` | ament_python | 실험 자동화, 결과 수집, 베이스라인 비교 |
+
+## Nav2 플러그인만 쓰려면
+
+아래 네 패키지는 서로와 ROS 2 · Nav2(Jazzy)의 패키지에만 의존한다 — 이 저장소의 나머지 없이 Nav2 에 붙여 쓰도록 떼어 둔 것이다.
+패키지마다 README 가 있다 (영문).
+
+| 패키지 | 문서 |
+|---|---|
+| `drobot_hybrid_planner` | [src/drobot_hybrid_planner/README.md](src/drobot_hybrid_planner/README.md) — 빌드, 설정, 주고받는 것, 한계 |
+| `drobot_costmap_2_5d` | [src/drobot_costmap_2_5d/README.md](src/drobot_costmap_2_5d/README.md) |
+| `drobot_nav2_plugins` | [src/drobot_nav2_plugins/README.md](src/drobot_nav2_plugins/README.md) |
+| `drobot_msgs` | [src/drobot_msgs/README.md](src/drobot_msgs/README.md) |
+
+네 패키지만 담은 저장소는 [drobot_nav2](https://github.com/protkjj/drobot_nav2) 다. 이 저장소에서 내보낸 것이고 (`tools/export_plugin_repo.sh`), 그쪽을 직접 고치지 않는다 — 그 첫 화면은 `release/drobot_nav2/` 에 있다.
+
+시뮬 실험을 돌리는 법과 결과는 [RUN.md](RUN.md) 에 있다.
 
 ## 사전 요구사항
 
@@ -149,35 +171,36 @@ source install/setup.bash
 
 **설계**: 6 × 10 m 맵에 직육면체 장애물 1개를 **왼쪽으로 치우치게** 배치 (중심 (2, 5), 4 × 3 m, 높이 가변). start = (2, 0), goal = (2, 10) 직선이 박스를 정면 관통하도록 설계 — 어떤 플래너든 "비행 or 우회" 결정에 직면. 비대칭 배치로 우회 거리가 늘어나 비행과의 에너지 비교가 의미있는 영역으로 들어옴.
 
-장애물 높이만 CLI로 변경 (`--height`) → Rover (≤0.15 m) / Flyover (0.15–2 m) / Impass (>2 m) regime sweep.
+장애물 높이만 CLI로 변경 (`--height`) → Rover (≤0.15 m) / Flyover (0.15–1.55 m) / Impass (>1.55 m) regime sweep.
+(저장해 둔 `base_map_h1.8.npz` 는 Flyover 상한이 2.0 m 이던 때 만든 것이라 Flyover 로 들어 있다. 지금 다시 만들면 Impass 다.)
 
 ### 생성
 
 ```bash
 # 기본 (높이 0.5 m → base_map_h0.5)
-python3 src/drobot_hybrid_planner/scripts/test_maps.py
+python3 benchmark/test_maps/test_maps.py
 
 # 높이 sweep
-python3 src/drobot_hybrid_planner/scripts/test_maps.py --height 0.3
-python3 src/drobot_hybrid_planner/scripts/test_maps.py --height 1.0
+python3 benchmark/test_maps/test_maps.py --height 0.3
+python3 benchmark/test_maps/test_maps.py --height 1.0
 
 # 옵션
-python3 src/drobot_hybrid_planner/scripts/test_maps.py --help
+python3 benchmark/test_maps/test_maps.py --help
 ```
 
 | 출력 | 위치 | 용도 |
 |------|------|------|
-| `<name>.npz` | `src/drobot_hybrid_planner/scripts/maps/` | height / class / cost map + start/goal — RRT\* 입력 |
-| `<name>.png` | `src/drobot_hybrid_planner/scripts/maps/` | 디버깅용 2-panel 시각화 |
+| `<name>.npz` | `benchmark/test_maps/maps/` | height / class / cost map + start/goal — RRT\* 입력 |
+| `<name>.png` | `benchmark/test_maps/maps/` | 디버깅용 2-panel 시각화 |
 | `<name>.sdf` | `src/drobot_description/worlds/` | Gazebo 월드 — launch가 자동 탐지 |
 
-높이 임계값과 셀 해상도는 `src/drobot_costmap_2_5d/config/elevation_params.yaml` 에서 로드 (단일 진실 출처).
+높이 임계값은 `src/drobot_costmap_2_5d/config/elevation_params.yaml` 에서 로드 (단일 진실 출처). 셀 해상도는 costmap 과 같은 0.05 m.
 
 ## 실행
 
 ```bash
 # 1) 테스트 맵 생성 (위 '테스트 맵' 참고)
-python3 src/drobot_hybrid_planner/scripts/test_maps.py --height 0.5
+python3 benchmark/test_maps/test_maps.py --height 0.5
 
 # 2) 빌드
 colcon build --packages-select drobot_description drobot_bringup

@@ -1,0 +1,13 @@
+world,planner,energy,repeat,attempts,result,success,duration_s,distance_m,takeoffs,total_energy_wh,ground_energy_wh,flight_energy_wh,planner_time_s,flight_backend,air_time_s,flight_energy_sim_wh,json
+scn_wc_sc8_x15_low,proposed,estimated_v1,1,1,succeeded,True,207.69,59.136,2,8.619,1.7,6.919,10.665,gz_multicopter,23.85,3.887,scn_wc_sc8_x15_low__proposed__estimated_v1__r01_a1.json
+scn_wc_sc8_x15_low,rover_only,estimated_v1,1,1,succeeded,True,496.08,187.964,0,5.744,5.744,0.0,6.592,gz_multicopter,,0.0,scn_wc_sc8_x15_low__rover_only__estimated_v1__r01_a1.json
+scn_wc_sc8_x15_low,drone_only,estimated_v1,1,1,succeeded,True,123.33,48.035,1,29.845,0.0,29.845,3.21,gz_multicopter,105.25,14.267,scn_wc_sc8_x15_low__drone_only__estimated_v1__r01_a1.json
+scn_wc_sc8_x15_low,shortest_hybrid,estimated_v1,1,1,succeeded,True,223.26,52.093,4,16.081,1.319,14.762,8.231,gz_multicopter,52.44,8.445,scn_wc_sc8_x15_low__shortest_hybrid__estimated_v1__r01_a1.json
+scn_wc_sc8_x15_low,proposed,estimated_v1,2,1,succeeded,True,201.56,57.844,2,8.501,1.654,6.847,10.312,gz_multicopter,24.09,3.942,scn_wc_sc8_x15_low__proposed__estimated_v1__r02_a1.json
+scn_wc_sc8_x15_low,rover_only,estimated_v1,2,1,succeeded,True,490.27,185.981,0,5.684,5.684,0.0,6.409,gz_multicopter,,0.0,scn_wc_sc8_x15_low__rover_only__estimated_v1__r02_a1.json
+scn_wc_sc8_x15_low,drone_only,estimated_v1,2,1,succeeded,True,123.38,48.041,1,29.876,0.0,29.876,3.197,gz_multicopter,105.24,14.258,scn_wc_sc8_x15_low__drone_only__estimated_v1__r02_a1.json
+scn_wc_sc8_x15_low,shortest_hybrid,estimated_v1,2,1,succeeded,True,222.59,51.83,4,16.076,1.322,14.755,8.221,gz_multicopter,52.1,8.395,scn_wc_sc8_x15_low__shortest_hybrid__estimated_v1__r02_a1.json
+scn_wc_sc8_x15_low,proposed,estimated_v1,3,1,succeeded,True,206.38,59.665,2,8.619,1.711,6.908,10.112,gz_multicopter,23.87,3.909,scn_wc_sc8_x15_low__proposed__estimated_v1__r03_a1.json
+scn_wc_sc8_x15_low,rover_only,estimated_v1,3,1,succeeded,True,491.08,186.117,0,5.688,5.688,0.0,6.679,gz_multicopter,,0.0,scn_wc_sc8_x15_low__rover_only__estimated_v1__r03_a1.json
+scn_wc_sc8_x15_low,drone_only,estimated_v1,3,1,succeeded,True,123.16,48.041,1,29.841,0.0,29.841,3.19,gz_multicopter,105.23,14.258,scn_wc_sc8_x15_low__drone_only__estimated_v1__r03_a1.json
+scn_wc_sc8_x15_low,shortest_hybrid,estimated_v1,3,1,succeeded,True,239.35,52.989,4,16.295,1.338,14.957,8.306,gz_multicopter,53.5,8.864,scn_wc_sc8_x15_low__shortest_hybrid__estimated_v1__r03_a1.json

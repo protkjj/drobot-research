@@ -1,0 +1,5 @@
+world,planner,energy,n,started,succeeded,success_rate,failed_attempts,time_mean_s,time_std_s,energy_mean_wh,energy_std_wh
+scn_mixed_step,proposed,estimated_v1,10,10,10,1.0,0,90.63,0.86,4.467,0.051
+scn_mixed_step,rover_only,estimated_v1,10,10,0,0.0,0,,,,
+scn_mixed_step,drone_only,estimated_v1,10,10,10,1.0,0,60.97,0.26,12.967,0.011
+scn_mixed_step,shortest_hybrid,estimated_v1,10,10,10,1.0,0,90.38,0.36,8.069,0.006

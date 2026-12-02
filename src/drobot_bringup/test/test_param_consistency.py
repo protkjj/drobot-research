@@ -26,6 +26,7 @@
 """
 
 from pathlib import Path
+import re
 
 import pytest
 import yaml
@@ -60,6 +61,11 @@ PHYSICAL_FILE = ROOT / 'src/drobot_description/config/robot_physical.yaml'
 MODE_SWITCH_FILE = ROOT / 'src/drobot_mode_manager/config/mode_switch_params.yaml'
 BENCH_ASSUMPTIONS = ROOT / 'benchmark/config/benchmark_assumptions.yaml'
 PLANNER_VARIANTS = ROOT / 'src/drobot_bringup/config/planner_variants.yaml'
+PLANNER_FILE = ROOT / 'src/drobot_hybrid_planner/config/hybrid_astar_params.yaml'
+PLANNER_SOURCE = ROOT / 'src/drobot_hybrid_planner/src/hybrid_astar_planner.cpp'
+ELEVATION_SOURCE = ROOT / 'src/drobot_costmap_2_5d/src/elevation_layer.cpp'
+PLANNER_README = ROOT / 'src/drobot_hybrid_planner/README.md'
+ELEVATION_README = ROOT / 'src/drobot_costmap_2_5d/README.md'
 
 COSTMAPS = ('local_costmap', 'global_costmap')
 
@@ -76,6 +82,13 @@ ALLOWED_ELEVATION_OVERRIDES = {
         False, '복구 동작이 지형 기억과 prior map 을 지우지 않게 (310de31)'),
     ('global_costmap', 'publish_elevation_grid'): (
         True, 'RViz 확인용'),
+}
+
+# 키: (nav2_params 에 있어야 하는 값, 이유) — 패키지의 플래너 예제(hybrid_astar_params.yaml)와 달라도 되는 것
+ALLOWED_PLANNER_OVERRIDES = {
+    'failure_dump_dir': (
+        'dumps/planfail', "실험은 '해 없음' 순간의 지도를 남긴다. 예제는 끔(빈 값) — 가져다 쓰는 쪽의 "
+        '실행 위치에 폴더를 만들지 않게'),
 }
 
 # 결론을 좌우하는 값 — 이 키들이 비교 대상에서 빠지면 검사가 무의미해진다
@@ -159,6 +172,139 @@ def test_elevation_block_matches_package_config(name, costmap):
     assert not bad, (f'{NAV2_FILES[name].name} 의 {costmap} elevation_layer 가 '
                      'elevation_params.yaml 과 다르다. 의도된 차이면 '
                      'ALLOWED_ELEVATION_OVERRIDES 에 이유와 함께 넣을 것:\n' + '\n'.join(bad))
+
+
+def test_release_license_is_the_repository_license():
+    """내보내는 저장소(drobot_nav2)의 LICENSE 는 이 저장소의 것과 같은 파일이어야 한다 (release/drobot_nav2/ 가 그 루트가 된다)."""
+    assert (ROOT / 'release/drobot_nav2/LICENSE').read_bytes() == (ROOT / 'LICENSE').read_bytes()
+
+
+def test_release_readme_links_point_at_exported_paths():
+    """내보내는 저장소의 첫 화면(release/drobot_nav2/README.md)이 가리키는 파일이 내보낸 뒤의 자리에 있다."""
+    text = (ROOT / 'release/drobot_nav2/README.md').read_text()
+    for target in re.findall(r'\]\(([^)#]+)(?:#[^)]*)?\)', text):
+        if target.startswith('http'):
+            continue
+        # 내보내면 src/<패키지> 가 루트의 <패키지> 가 되고 release/drobot_nav2/<파일> 이 루트의 <파일> 이 된다
+        here = ROOT / 'src' / target if target.split('/')[0].startswith('drobot_') else ROOT / 'release/drobot_nav2' / target
+        assert here.exists(), f'release/drobot_nav2/README.md 의 링크 {target} 가 가리키는 것이 없다'
+
+
+def _elevation_keys_in_code() -> set:
+    """ElevationLayer 가 읽는 파라미터 이름 — onInitialize() 의 getParam(node, p + "이름", ...)."""
+    return set(re.findall(r'getParam\(\s*node,\s*p \+ "([a-z_.]+)"', ELEVATION_SOURCE.read_text()))
+
+
+def _readme_table(path: Path, tag: str) -> list:
+    """README 의 <!-- tag --> 와 <!-- /tag --> 사이 표의 줄들 (머리 두 줄은 뺀다). 줄마다 칸의 목록."""
+    m = re.search(rf'<!-- {tag} -->\n(.*?)<!-- /{tag} -->', path.read_text(), re.S)
+    assert m, f'{path.name} 에 <!-- {tag} --> 블록이 없다'
+    rows = [[c.strip() for c in line.split('|')[1:-1]]
+            for line in m.group(1).splitlines() if line.startswith('|')]
+    return rows[2:]
+
+
+def _readme_names(path: Path, tag: str) -> set:
+    """그 표의 첫 칸에 `이름` 으로 적힌 파라미터들 (한 칸에 여럿 적을 수 있다)."""
+    names = set()
+    for row in _readme_table(path, tag):
+        names.update(re.findall(r'`([a-z_.]+)`', row[0]))
+    return names
+
+
+@pytest.mark.parametrize('which', ['planner', 'elevation'])
+def test_readme_parameter_table_lists_exactly_the_keys_the_code_reads(which):
+    """
+    패키지 README(영문)의 파라미터 표에 코드가 읽는 키가 다 있고, 표에 적힌 키는 코드가 읽는 것이다.
+
+    예제 yaml 의 주석이 한국어라 README 의 표가 영문 설명을 맡는다. 값은 yaml 에만 적는다 (다른 검사들이 맞춘다).
+    """
+    readme, tag, in_code = {
+        'planner': (PLANNER_README, 'params:planner', _planner_keys_in_code),
+        'elevation': (ELEVATION_README, 'params:elevation', _elevation_keys_in_code),
+    }[which]
+    names, code = _readme_names(readme, tag), in_code()
+    assert not (names - code), f'{readme.parent.name}/README.md 의 표에 코드가 읽지 않는 키가 있다: {sorted(names - code)}'
+    assert not (code - names), f'{readme.parent.name}/README.md 의 표에 없는 키: {sorted(code - names)}'
+
+
+def test_readme_energy_values_match_the_set():
+    """플래너 README 에 적은 estimated_v1 의 값이 그 세트 파일과 같다 (가중치 · 계수를 바꾸면 README 도 고치게)."""
+    pkg = _leaves(_load(ENERGY_FILES['estimated_v1'])['energy_model']['ros__parameters'])
+    rows = _readme_table(PLANNER_README, 'energy:estimated_v1')
+    assert len(rows) >= 10, f'표의 줄이 {len(rows)} 개뿐이다 — 형식이 바뀌었나'
+    for key_cell, value_cell, *_ in rows:
+        key = key_cell.strip('`')
+        assert key in pkg, f'README 의 {key} 가 {ENERGY_FILES["estimated_v1"].name} 에 없다'
+        assert float(value_cell) == pytest.approx(pkg[key]), (
+            f'README 의 {key} = {value_cell}, {ENERGY_FILES["estimated_v1"].name} 은 {pkg[key]} — '
+            "README 의 '에너지 모델' 절(표와 그 아래 문장)을 고칠 것")
+
+
+def test_elevation_example_lists_exactly_the_keys_the_layer_reads():
+    """
+    패키지의 레이어 예제(elevation_params.yaml)에 적힌 키는 ElevationLayer 가 읽는 것이고, 읽는 키는 예제에 다 있다.
+
+    2026-12-01 에 보니 레이어가 읽는 키 여덟(prior_map · rover_pose.* 등)이 예제에 없었다.
+    """
+    in_code = _elevation_keys_in_code()
+    assert len(in_code) >= 30, f'코드에서 찾은 키가 {len(in_code)} 개뿐이다 — 읽는 방식이 바뀌었나'
+    in_file = set(_leaves(_load(ELEVATION_FILE)['elevation_layer']['ros__parameters']))
+    unread = sorted(in_file - in_code)
+    assert not unread, f'레이어가 읽지 않는 키가 예제에 있다: {unread}'
+    absent = sorted(in_code - in_file)
+    assert not absent, f'레이어가 읽는데 예제에 없는 키: {absent}'
+    for costmap in COSTMAPS:
+        for name, path in NAV2_FILES.items():
+            used = set(_leaves(_elevation_block(_load(path), costmap))) - {'plugin'}
+            assert not (used - in_code), (f'{path.name} 의 {costmap} elevation_layer 에 레이어가 읽지 않는 키가 있다 '
+                                          f'— 적어 둔 값이 쓰이지 않는다: {sorted(used - in_code)}')
+
+
+def _planner_block(nav2: dict) -> dict:
+    return nav2['planner_server']['ros__parameters']['GridBased']
+
+
+def _planner_keys_in_code() -> set:
+    """플래너가 읽는 파라미터 이름 — configure() 의 getD · getS · getB · getI(node, p + "이름", ...)."""
+    return set(re.findall(r'get[DSBI]\(\s*node,\s*p \+ "([a-z_]+)"', PLANNER_SOURCE.read_text()))
+
+
+def test_planner_example_lists_exactly_the_keys_the_planner_reads():
+    """
+    패키지의 플래너 예제(hybrid_astar_params.yaml)에 적힌 키는 플래너가 읽는 것이고, 플래너가 읽는 키는 예제에 다 있다.
+
+    2026-12-01 에 보니 예제에 코드가 읽지 않는 키가 다섯(heuristic_type 등) 있었고, 코드가 읽는 키 열아홉이
+    빠져 있었다. 예제는 플러그인을 가져다 쓰는 쪽이 보는 문서라 어긋나면 안 된다.
+    """
+    in_code = _planner_keys_in_code()
+    assert len(in_code) >= 30, f'코드에서 찾은 키가 {len(in_code)} 개뿐이다 — 읽는 방식이 바뀌었나'
+    in_file = set(_planner_block(_load(PLANNER_FILE))) - {'plugin'}
+    unread = sorted(in_file - in_code)
+    assert not unread, f'플래너가 읽지 않는 키가 예제에 있다 (이름이 바뀌었거나 없어진 파라미터): {unread}'
+    absent = sorted(in_code - in_file)
+    assert not absent, f'플래너가 읽는데 예제에 없는 키: {absent}'
+
+
+@pytest.mark.parametrize('name', sorted(NAV2_FILES))
+def test_planner_block_matches_package_config(name):
+    """nav2_params 의 GridBased 블록은 패키지의 플래너 예제와 같아야 한다 (의도된 차이 제외)."""
+    pkg = _leaves(_planner_block(_load(PLANNER_FILE)))
+    nav2 = _leaves(_planner_block(_load(NAV2_FILES[name])))
+    assert len(nav2) >= 25, f'비교 대상 키가 {len(nav2)} 개뿐이다 — 구조가 바뀌었나'
+
+    unread = sorted(set(nav2) - _planner_keys_in_code() - {'plugin'})
+    assert not unread, (f'{NAV2_FILES[name].name} 의 GridBased 에 플래너가 읽지 않는 키가 있다 '
+                        f'— 적어 둔 값이 쓰이지 않는다: {unread}')
+    absent = sorted(set(nav2) - set(pkg))
+    assert not absent, f'{NAV2_FILES[name].name} 의 GridBased 에 있는데 예제에 없는 키: {absent}'
+
+    for key, (want, why) in ALLOWED_PLANNER_OVERRIDES.items():
+        assert nav2.get(key) == want, (
+            f'GridBased.{key} 는 {want!r} 여야 한다 ({why}). 지금 {nav2.get(key)!r}')
+    bad = _diff(pkg, nav2, set(nav2) - set(ALLOWED_PLANNER_OVERRIDES))
+    assert not bad, (f'{NAV2_FILES[name].name} 의 GridBased 가 hybrid_astar_params.yaml 과 다르다. '
+                     '의도된 차이면 ALLOWED_PLANNER_OVERRIDES 에 이유와 함께 넣을 것:\n' + '\n'.join(bad))
 
 
 def test_ssot_constants():

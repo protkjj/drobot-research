@@ -1,6 +1,6 @@
 """RRT* prototyping용 2.5D 테스트 맵 생성기 (pure Python, ROS/Gazebo 의존 없음).
 
-높이 임계값 / 코스트 / 해상도는 elevation_params.yaml에서 로드한다.
+높이 임계값 / 코스트는 elevation_params.yaml에서 로드한다. 해상도는 costmap 의 값(COSTMAP_RESOLUTION)이다.
 박스(직육면체) 장애물 1개로 시작 — 위치/크기/높이 인자화.
 """
 from __future__ import annotations
@@ -15,10 +15,13 @@ import yaml
 from matplotlib.colors import BoundaryNorm, ListedColormap
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-REPO_SRC = SCRIPT_DIR.parents[1]
+REPO_SRC = SCRIPT_DIR.parents[1] / "src"       # benchmark/test_maps/ 에서 두 단계 위가 저장소 루트
 PARAMS_YAML = REPO_SRC / "drobot_costmap_2_5d" / "config" / "elevation_params.yaml"
 DEFAULT_OUT_DIR = SCRIPT_DIR / "maps"
 DEFAULT_SDF_DIR = REPO_SRC / "drobot_description" / "worlds"
+# elevation_params.yaml 에는 해상도가 없다 (레이어가 아니라 costmap 의 파라미터다).
+# nav2_params_hybrid*.yaml 의 resolution 과 같은 값이고, 저장해 둔 맵(maps/*.npz)도 이 값으로 만든 것이다.
+COSTMAP_RESOLUTION = 0.05
 
 
 @dataclass
@@ -35,9 +38,10 @@ class ElevationParams:
     def load(cls, yaml_path: Path = PARAMS_YAML) -> "ElevationParams":
         with open(yaml_path) as f:
             data = yaml.safe_load(f)
-        p = data["elevation_costmap_layer"]["ros__parameters"]
+        # 최상위 키는 2026-08-25 (ElevationLayer 구현) 부터 elevation_layer 다. 그 전 이름으로 읽어 KeyError 가 났다.
+        p = data["elevation_layer"]["ros__parameters"]
         return cls(
-            resolution=p["resolution"],
+            resolution=p.get("resolution", COSTMAP_RESOLUTION),
             rover_max=p["height_thresholds"]["rover_traversable_max"],
             flyover_max=p["height_thresholds"]["fly_over_max"],
             cost_free=p["cost_values"]["free"],
