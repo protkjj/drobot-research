@@ -10,6 +10,7 @@ src/drobot_description/worlds/generated/
 
 # 연구 데이터 (용량이 큰 실험 결과/로그)
 data/
+!benchmark/results/final_*/data/
 experiments/results/
 *.bag
 *.mcap

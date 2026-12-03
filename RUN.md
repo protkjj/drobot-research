@@ -1227,11 +1227,16 @@ python3 -m venv ~/.venvs/drobot-viz && ~/.venvs/drobot-viz/bin/pip install pyvis
 | 비행 한 구간 최대 거리 5 -> 15 m (`robot_physical.yaml`) | 5 m 는 근거 없는 초기값 (REQUIREMENTS_TRACE D-11, 팀 합의) | `e82d9a2`, `5fb10e3` |
 | `heuristic_map: true` (은서의 두 층 하한 지도) | 같은 길인데도 계획 시간만큼 로버보다 늦게 출발 (+2.1 s 중앙값) | `e6a0863` |
 | `mode_switch.transform_time` 3.3 s (v0 · v1) | 비행 한 번이 계획 12.9 s · 실제 22.5 s — 변신(3.26 s x 2)이 모델에 없었다 | `e6a0863` |
-| 국소 지도만 `max_step_height` 0.06 | 정확히 5 cm 턱이 254 로 찍혀 DWB 가 ~30 s 섰다 — 고친 뒤 턱 구간 42 -> 5.4 s | `e6a0863` |
+| 국소 지도만 `max_step_height` 0.06 | 정확히 5 cm 턱이 254 로 찍혀 DWB 가 ~30 s 섰다 — 턱이 든 2 m 구간 40.8 -> 5.4 s (12-02 · 재실행 각 30 회 중앙값, 재실행은 멈춤 0) | `e6a0863` |
 | 계획 제한 시간: 공개 맵 8 -> 12 s, 설계 맵 12 -> 20 s (배치의 `--launch-args`) | 최단거리의 계획이 길어졌다 (플래너만 최대 10 s) | 재실행 스크립트 |
 
 확인 실행 (`benchmark/results/batch/fixcheck2_*` · `stepcheck*_20261202`, 조건마다 1 회): 14 회 모두 도착.
 공개 SC8 최단거리 340 s (예전 3/3 실패), 넓은 혼합 맵 최단거리 11 m 한 번 비행, 5 cm 턱 멈춤 0.
+
+**재실행 결과** (2026-12-02 23:39 ~ 12-03 23:53, 코드 `2062410`, 고친 파일 0): 다섯 배치 748 회, 도착 703 회.
+못 간 45 회는 모두 지상 길이 없는 맵의 로버 only, 제안 방식은 187/187. 기동 실패로 다시 돌린 실행 5 회.
+요약은 `benchmark/results/final_20261203/` (`tools/collect_final_results.py 20261203` 이 만든다), 해석은
+`documents/reports/최종 결과 2026-12-03.md`. 실행마다의 기록 · 로그 · 3D 영상은 이 머신의 `~/drobot_final_20261203/` 에만 있다.
 
 ## 4. 함정 (전부 실제로 겪은 것)
 
