@@ -114,6 +114,11 @@ if(BUILD_TESTING)
   )
   target_link_libraries(test_costmap_terrain_contract hybrid_astar_planner)
   ament_target_dependencies(test_costmap_terrain_contract ${dependencies})
+
+  # 실제 Nav2(planner_server · controller_server)에 플러그인을 끼워 띄우는 스모크 테스트.
+  # test_nav2_params_file 이 건너뛰어지는 플러그인 저장소에서도 돈다 (파일 상단 주석 참고).
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_ros_isolated_pytest_test(test_nav2_smoke test/test_nav2_smoke.py TIMEOUT 180)
 endif()
 
 install(TARGETS hybrid_astar_planner

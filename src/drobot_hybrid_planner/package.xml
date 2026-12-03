@@ -27,6 +27,20 @@
   <test_depend>ament_cmake_ros</test_depend>
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
+  <!-- test_nav2_smoke: 실제 Nav2 에 플러그인을 끼워 띄운다 -->
+  <test_depend>ament_cmake_pytest</test_depend>
+  <test_depend>ament_index_python</test_depend>
+  <test_depend>rclpy</test_depend>
+  <test_depend>action_msgs</test_depend>
+  <test_depend>nav2_msgs</test_depend>
+  <test_depend>nav2_planner</test_depend>
+  <test_depend>nav2_controller</test_depend>
+  <test_depend>nav2_lifecycle_manager</test_depend>
+  <test_depend>nav2_rotation_shim_controller</test_depend>
+  <test_depend>nav2_regulated_pure_pursuit_controller</test_depend>
+  <test_depend>drobot_costmap_2_5d</test_depend>
+  <test_depend>python3-pytest</test_depend>
+  <test_depend>python3-yaml</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>
