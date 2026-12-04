@@ -1,0 +1,47 @@
+{
+  "started": "2026-12-03T12:55:30",
+  "finished": "2026-12-03T20:57:57",
+  "worlds": [
+    "scn_wc_sc4",
+    "scn_wc_sc8",
+    "scn_wc_sc2a",
+    "scn_wc_sc3",
+    "scn_wc_maze_perfect",
+    "scn_wc_maze_braid50",
+    "scn_wc_sc7a",
+    "scn_wc_sc7b",
+    "scn_wc_rp2",
+    "scn_wc_sc4_blocked",
+    "scn_wc_sc8_blocked",
+    "scn_wc_sc2a_blocked",
+    "scn_wc_sc3_blocked",
+    "scn_wc_maze_perfect_blocked",
+    "scn_wc_maze_braid50_blocked",
+    "scn_wc_rp2_lowered"
+  ],
+  "planners": [
+    "proposed",
+    "rover_only",
+    "drone_only",
+    "shortest_hybrid"
+  ],
+  "energy": [
+    "estimated_v1"
+  ],
+  "repeats": 3,
+  "retries": 2,
+  "launch_args": "use_prior_map:=true slam:=false global_sensors:=false planner_timeout:=12.0 controller_lookahead:=1.2",
+  "flight_backend": "gz_multicopter",
+  "summary": "none",
+  "run_timeout_s": 700.0,
+  "attempt_timeout_s": 1120.0,
+  "runs_planned": 192,
+  "resumed_with_done": 0,
+  "git_commit": "206241041b6fba0b7434c0c943b7f7d21d0024dc",
+  "git_modified_tracked_files": 0,
+  "runs_done": 192,
+  "failed_attempts": 3,
+  "runs_retried": 3,
+  "runs_not_started": 0,
+  "interrupted": false
+}
