@@ -66,6 +66,11 @@ for W in $WORLDS; do for E in $SETS; do for CW0 in $WEIGHTS; do for TR in $TRADE
   # WEIGHTS=keep 이면 세트 파일의 clearance_weight 를 그대로 쓴다
   [ "$CW" = keep ] && CW=$(grep -oP '^      clearance_weight: \K[0-9.]+' "$SRC" | head -1)
   case "$E" in estimated_v0|estimated_v1) SRC=$REPO/src/drobot_bringup/config/navigation/nav2_params_hybrid_$E.yaml ;; esac
+  # 높이 지도가 설치돼 있지 않으면 prior_map 이 빈 채로 떠서 장애물 없는 지도로 계획한다 — 경고 없이 (2026-12-04,
+  # 새 월드를 받고 drobot_description 을 다시 빌드하지 않았을 때). 그래서 여기서 멈춘다.
+  if [ ! -f "$MAPS/$W.heightmap" ]; then
+    echo "높이 지도가 설치돼 있지 않다: $MAPS/$W.heightmap — colcon build --packages-select drobot_description" >&2; exit 1
+  fi
   P=$WORK/p_${W}_${E}_${CW}_${TR/:/-}.yaml
   LOG=$WORK/log_${W}_${E}_${CW}_${TR/:/-}.log
   sed -e "s#use_sim_time: true#use_sim_time: false#g" \
