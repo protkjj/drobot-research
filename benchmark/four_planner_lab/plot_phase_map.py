@@ -18,6 +18,7 @@
     maps.tsv    <월드> <세트> <여유> <wE:wT> <선택> <고른 경로 ... Lg=.. La=..> <계획 s> <대안>
 출력: phase_map.png · phase_points.tsv
 """
+import os
 import re
 import sys
 from pathlib import Path
@@ -124,6 +125,8 @@ def map_points(path):
 def main():
     pw = ladder_rows(D / "power.tsv", "power")
     wt = ladder_rows(D / "weight.tsv", "weight")
+    # 셋째 축 (2026-12-07) — 이착륙 에너지만 바꾼다. 줄 앞 'hop <이륙 + 착륙 Wh>' (power.tsv 와 같은 꼴)
+    hop = ladder_rows(D / "hop.tsv", "power") if (D / "hop.tsv").exists() else []
     pts = map_points(D / "maps.tsv") if (D / "maps.tsv").exists() else []
     with open(D / "phase_points.tsv", "w") as f:
         f.write("월드\t추가 우회(m)\t지상(m)\t비행 경로 수평(m)\t튜닝 값 선택\t비고\n")
@@ -133,13 +136,19 @@ def main():
 
     shown = [p for p in pts if "extra" in p]
     # 사다리가 재 본 가장 긴 추가 우회 — 그 너머는 외삽 (2026-12-02 긴 사다리 76 ~ 111 로 63 → 약 106 m)
-    ladder_max = max(r["extra"] for r in pw + wt)
+    ladder_max = max(r["extra"] for r in pw + wt + hop)
     xmax = max(ladder_max + 8, max((p["extra"] for p in shown), default=0) + 8)
-    fig, axs = plt.subplots(1, 2, figsize=(16, 6.5))
-    for ax, rows, ylab, ytuned, title in (
-            (axs[0], pw, "비행 전력 (W)", 1025, "① 에너지 추정 — 가중치는 v1 튜닝 값 (0.39 / 0.20 / 0.41)"),
-            (axs[1], wt, "시간 가중치 w_time  (w_energy = 0.8 - w_time, w_switch 0.2)", 0.41,
-             "② 정책 — 에너지는 v1 (주행 33 W · 비행 1025 W)")):
+    panels = [(pw, "비행 전력 (W)", 1025, "① 에너지 추정 — 가중치는 v1 튜닝 값 (0.39 / 0.20 / 0.41)"),
+              (wt, "시간 가중치 w_time  (w_energy = 0.8 - w_time, w_switch 0.2)", 0.41,
+               "② 정책 — 에너지는 v1 (주행 33 W · 비행 1025 W)")]
+    if hop:
+        panels.append((hop, "이착륙 에너지 (Wh, 이륙 + 착륙)", 2.56,
+                       "③ 이착륙 에너지 — 비행 1025 W · 가중치 v1 (이착륙 시간은 그대로)"))
+    n = len(panels)
+    # PHASE_LAYOUT=column 이면 위아래로 쌓는다 — 보고서 본문 한 단 폭에 넣을 때
+    column = os.environ.get("PHASE_LAYOUT") == "column"
+    fig, axs = plt.subplots(n, 1, figsize=(8, 5.0 * n)) if column else plt.subplots(1, n, figsize=(8 * n, 6.5))
+    for ax, (rows, ylab, ytuned, title) in zip(np.atleast_1d(axs), panels):
         ys = sorted({r["y"] for r in rows})
         b = boundary(rows)
         yy = np.array(ys, dtype=float)
@@ -178,11 +187,13 @@ def main():
         ax.set_ylabel(ylab)
         ax.set_title(title, fontsize=10)
         ax.legend(loc="lower right", fontsize=8)
-    fig.suptitle("지상 / 비행 국면 지도 — 초록 지상 · 빨강 비행 · 큰 원 상황별 · 공개 맵 (채움 = 튜닝 값에서 비행)")
+    fig.suptitle("지상 / 비행 국면 지도 — 초록 지상 · 빨강 비행 · 큰 원 상황별 · 공개 맵 (채움 = 튜닝 값에서 비행)",
+                 fontsize=10 if column else 12)
     fig.tight_layout()
-    fig.savefig(f"{FIG}.png", dpi=150)
-    fig.savefig(f"{FIG}.pdf")
-    print("그림:", f"{FIG}.png", "· .pdf")
+    out = f"{FIG}_column" if column else f"{FIG}"
+    fig.savefig(f"{out}.png", dpi=150)
+    fig.savefig(f"{out}.pdf")
+    print("그림:", f"{out}.png", "· .pdf")
 
 
 if __name__ == "__main__":
