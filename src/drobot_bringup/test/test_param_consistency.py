@@ -80,6 +80,9 @@ ALLOWED_ELEVATION_OVERRIDES = {
         '/scan_costmap', 'local_costmap 의 scan_topic 과 같은 이유'),
     ('local_costmap', 'cost_values.fly_over'): (
         254, '지역 지도는 지상 컨트롤러만 읽는다. 200 이면 DWB 가 밟는다 (D-2)'),
+    ('local_costmap', 'cost_values.rover_traversable'): (
+        1, '지역 지도는 DWB 만 읽는다. 100 이면 BaseObstacle 벌점 50 이 전진 이득(약 1.5)보다 커서 10° 경사로 · '
+        '거친 바닥 앞에서 35~47 s 섰다 (2026-12-07). 전역 지도 · 플래너는 100 그대로'),
     ('global_costmap', 'clear_on_reset'): (
         False, '복구 동작이 지형 기억과 prior map 을 지우지 않게 (310de31)'),
     ('global_costmap', 'publish_elevation_grid'): (

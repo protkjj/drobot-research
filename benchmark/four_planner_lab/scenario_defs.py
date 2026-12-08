@@ -18,6 +18,8 @@ wall:  (두께, 높이) — 방 둘레 벽. 안 적으면 (WALL_T, WALL_H). None
 from __future__ import annotations
 
 import json
+import math
+import random
 from pathlib import Path
 
 WALL_H = 3.0
@@ -281,6 +283,94 @@ def _ladder(w: float, h: float) -> dict:
     return dict(size=(27.0, max(17.0, 3.0 + h + 3.0)), start=(11.0, 1.5), goal=(16.0, 1.5),
                 boxes=[(x0, x1, 3.0, 3.0 + h, WALL_H), (13.0, 14.0, 0.1, 3.0, 0.5)],
                 desc=f'우회 사다리 — 블록 {w:g} x {h:g} m, 추가 우회 약 {2 * w + 2 * h - 1:g} m')
+
+
+# --- 지형 시험 (2026-12-07): 경사 · 거칠기 판정이 의도대로 작동하는지 본다 — 본실험 맵이 아니다 -----------------
+# 본실험 맵은 윗면이 평평한 상자뿐이라 지형 지도의 경사(15°) · 거칠기(칸 안 표준편차 3 cm) 기준이 한 번도 쓰이지 않았다.
+# 경사로: 턱 사다리와 같은 방 · 같은 자리(x 10 m)에 0.12 m 까지 오르는 경사로. 이 도구는 기운 상자를 지원하지 않아
+#         RAMP_SLICE 폭의 판을 계단처럼 쌓는다 (10° 면 판마다 0.44 cm). 꼭대기 0.12 m 는 주행 가능 높이 0.15 m 아래 —
+#         넘으면 경사와 상관없이 '날아 넘는 높이' 가 된다. 위쪽 y 8.7~9.9 m 가 돌아가는 길이다.
+#         기대: 10° 는 '짧은 턱 규칙'(바퀴 축간 0.25 m 안의 오름 ≤ 5 cm)으로 경사 검사 없이 주행, 15° 는 한계와 같아
+#         경계, 20° 는 경사 초과로 주행 불가 → 돌아가거나 난다.
+# 거친 바닥: 4 cm 블록(칸 5 cm 보다 작다)을 무작위 높이로 깔아 칸 안에 높이 흩어짐을 만든다. 정답 지도는 칸마다 높이가
+#         하나라 거칠기가 0 이고 이웃 칸 높이 차(단차)로만 보이므로, 칸 안 거칠기는 센서를 켜야 보인다. 블록은 Gazebo
+#         모델 하나에 묶는다 (tiles). 위쪽 y 3.6~4.9 m 가 돌아가는 길이다.
+RAMP_H = 0.12
+RAMP_SLICE = 0.025
+TILE = 0.04
+
+
+def _ramp_room(deg: float) -> dict:
+    t = math.tan(math.radians(deg))
+    n = math.ceil(RAMP_H / (RAMP_SLICE * t) - 1e-9)
+    x, boxes = 9.4, []
+    for k in range(1, n + 1):                                          # 오르막
+        boxes.append((round(x + (k - 1) * RAMP_SLICE, 4), round(x + k * RAMP_SLICE, 4), 0.1, 8.7,
+                      round(min(RAMP_H, k * RAMP_SLICE * t), 4)))
+    x += n * RAMP_SLICE
+    boxes.append((round(x, 4), round(x + 0.6, 4), 0.1, 8.7, RAMP_H))   # 꼭대기 0.6 m
+    x += 0.6
+    for k in range(n, 0, -1):                                          # 내리막
+        boxes.append((round(x, 4), round(x + RAMP_SLICE, 4), 0.1, 8.7, round(min(RAMP_H, k * RAMP_SLICE * t), 4)))
+        x += RAMP_SLICE
+    return dict(size=(20.0, 10.0), start=(1.0, 2.0), goal=(19.0, 2.0), boxes=boxes,
+                desc=f'지형 시험 — {deg:g}° 경사로 (0.12 m 까지, 판 {RAMP_SLICE * 100:g} cm), 위쪽으로 돌아가는 길')
+
+
+def _rough_room(hmax: float, seed: int) -> dict:
+    rng = random.Random(seed)
+    tiles = []
+    for i in range(15):                     # x 9.7 ~ 10.3 m
+        for j in range(87):                 # y 0.1 ~ 3.58 m
+            x0, y0 = 9.7 + i * TILE, 0.1 + j * TILE
+            tiles.append((round(x0, 4), round(x0 + TILE, 4), round(y0, 4), round(y0 + TILE, 4),
+                          round(rng.uniform(0.005, hmax), 4)))
+    return dict(size=(20.0, 5.0), start=(1.0, 2.0), goal=(19.0, 2.0), boxes=[], tiles=tiles,
+                desc=f'지형 시험 — 거친 바닥 (4 cm 블록 높이 0.5~{hmax * 100:g} cm, 시드 {seed}), 위쪽으로 돌아가는 길')
+
+
+for _deg in (10, 15, 20):
+    SCENARIOS[f'scn_ramp_{_deg}'] = _ramp_room(_deg)
+
+
+def _ramp_cliff_room() -> dict:
+    """10° 경사로로 10 cm 단에 오른 뒤 끝이 10 cm 절벽 — 돌아가는 길이 없다 (방 폭 전체).
+
+    단차 규칙은 오르내림을 똑같이 세므로 절벽(10 cm > 5 cm)은 주행으로 내려가지 못한다. 기대: 경사로를 주행으로
+    오르고 단 위에서 이륙해 절벽 너머에 내린다. 단 길이 1.5 m 는 가장자리에서 0.45 m 떨어져 뜰 자리를 남긴 값.
+    """
+    h, t = 0.10, math.tan(math.radians(10))
+    n = math.ceil(h / (RAMP_SLICE * t) - 1e-9)
+    x, boxes = 9.0, []
+    for k in range(1, n + 1):
+        boxes.append((round(x + (k - 1) * RAMP_SLICE, 4), round(x + k * RAMP_SLICE, 4), 0.1, 9.9,
+                      round(min(h, k * RAMP_SLICE * t), 4)))
+    x += n * RAMP_SLICE
+    boxes.append((round(x, 4), round(x + 1.5, 4), 0.1, 9.9, h))
+    return dict(size=(20.0, 10.0), start=(1.0, 2.0), goal=(19.0, 2.0), boxes=boxes,
+                desc='지형 시험 — 10° 경사로로 10 cm 단에 오른 뒤 10 cm 절벽 (돌아가는 길 없음)')
+
+
+SCENARIOS['scn_ramp_cliff'] = _ramp_cliff_room()
+
+# 고도 간격 사다리 (2026-12-07): 높이가 다른 바리케이드 둘(0.5 m → 1.2 m)을 간격 g 로 — 방 폭 전체라 반드시 난다.
+# 비행 고도는 이륙 때 한 번 정해지므로, 한 번에 넘으면 1.2 m 에 맞춘 고도(천장 제한 1.75 m)로 끝까지 난다.
+# 나눠 넘으면 0.8 m 로 한 번 · 내려서 주행 · 1.75 m 로 한 번. 기대 경계는 간격 약 6 m (이착륙 한 번의 비용 ÷
+# 비행과 주행의 1 m 당 비용 차 + 이착륙 여유 0.45 m x 2).
+ALT_GAPS = (2, 4, 5, 6, 7, 8, 10)
+
+
+def _alt_gap_room(g: float) -> dict:
+    a0 = 6.0
+    return dict(size=(20.0, 10.0), start=(1.0, 2.0), goal=(19.0, 2.0),
+                boxes=[(a0, a0 + 0.3, 0.1, 9.9, 0.5), (a0 + 0.3 + g, a0 + 0.6 + g, 0.1, 9.9, 1.2)],
+                desc=f'고도 간격 사다리 — 0.5 m 와 1.2 m 바리케이드, 간격 {g:g} m (돌아가는 길 없음)')
+
+
+for _g in ALT_GAPS:
+    SCENARIOS[f'scn_alt_gap_{_g}'] = _alt_gap_room(_g)
+SCENARIOS['scn_rough_mild'] = _rough_room(0.03, 7)
+SCENARIOS['scn_rough_strong'] = _rough_room(0.12, 7)
 
 
 LADDER = {21: (8.0, 3.0), 31: (13.0, 3.0), 41: (18.0, 3.0), 46: (20.5, 3.0),

@@ -1,0 +1,31 @@
+{
+  "started": "2026-12-07T15:52:53",
+  "finished": "2026-12-07T16:00:36",
+  "worlds": [
+    "scn_ramp_cliff",
+    "scn_alt_gap_4",
+    "scn_alt_gap_8"
+  ],
+  "planners": [
+    "proposed"
+  ],
+  "energy": [
+    "estimated_v1"
+  ],
+  "repeats": 1,
+  "retries": 2,
+  "launch_args": "use_prior_map:=true slam:=false global_sensors:=false",
+  "flight_backend": "gz_multicopter",
+  "summary": "none",
+  "run_timeout_s": null,
+  "attempt_timeout_s": 600.0,
+  "runs_planned": 3,
+  "resumed_with_done": 0,
+  "git_commit": "30974cdb0d03d5676199b387a1b961c7cd07f35f",
+  "git_modified_tracked_files": 5,
+  "runs_done": 3,
+  "failed_attempts": 0,
+  "runs_retried": 0,
+  "runs_not_started": 0,
+  "interrupted": false
+}

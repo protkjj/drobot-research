@@ -1,0 +1,6 @@
+world,planner,energy,repeat,attempts,result,success,duration_s,distance_m,takeoffs,total_energy_wh,ground_energy_wh,flight_energy_wh,planner_time_s,flight_backend,air_time_s,flight_energy_sim_wh,json
+scn_ramp_10,proposed,estimated_v1,1,1,succeeded,True,158.29,19.276,0,0.589,0.589,0.0,3.426,gz_multicopter,,0.0,scn_ramp_10__proposed__estimated_v1__r01_a1.json
+scn_ramp_15,proposed,estimated_v1,1,1,succeeded,True,84.16,23.284,0,0.712,0.712,0.0,3.601,gz_multicopter,,0.0,scn_ramp_15__proposed__estimated_v1__r01_a1.json
+scn_ramp_20,proposed,estimated_v1,1,1,succeeded,True,84.67,23.263,0,0.711,0.711,0.0,3.579,gz_multicopter,,0.0,scn_ramp_20__proposed__estimated_v1__r01_a1.json
+scn_rough_mild,proposed,estimated_v1,1,1,timeout,False,185.08,10.686,0,0.328,0.328,0.0,1.838,gz_multicopter,,0.0,scn_rough_mild__proposed__estimated_v1__r01_a1.json
+scn_rough_strong,proposed,estimated_v1,1,1,succeeded,True,155.39,18.239,0,0.557,0.557,0.0,1.658,gz_multicopter,,0.0,scn_rough_strong__proposed__estimated_v1__r01_a1.json

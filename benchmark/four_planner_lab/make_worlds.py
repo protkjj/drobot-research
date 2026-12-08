@@ -112,6 +112,18 @@ def _box(name, b, rgb):
                       sx=round(x1 - x0, 4), sy=round(y1 - y0, 4), sz=h, rgb=rgb)
 
 
+def _tiles(tiles) -> str:
+    parts = ['\n    <model name="rough_tiles">\n      <static>true</static>\n      <link name="link">']
+    for i, (x0, x1, y0, y1, h) in enumerate(tiles):
+        pose = f'{round((x0 + x1) / 2, 4):g} {round((y0 + y1) / 2, 4):g} {round(h / 2, 4):g} 0 0 0'
+        size = f'{round(x1 - x0, 4):g} {round(y1 - y0, 4):g} {h:g}'
+        parts.append(f'\n        <collision name="c{i}"><pose>{pose}</pose><geometry><box><size>{size}</size></box></geometry></collision>'
+                     f'\n        <visual name="v{i}"><pose>{pose}</pose><geometry><box><size>{size}</size></box></geometry>'
+                     '<material><ambient>0.55 0.45 0.35 1</ambient><diffuse>0.55 0.45 0.35 1</diffuse></material></visual>')
+    parts.append('\n      </link>\n    </model>')
+    return ''.join(parts)
+
+
 def render(name: str) -> str:
     s = SCENARIOS[name]
     out = [HEAD.format(name=name, desc=s['desc'])]
@@ -119,6 +131,8 @@ def render(name: str) -> str:
         out.append(_box(f'wall_{i}', b, '0.5 0.5 0.8'))
     for i, b in enumerate(s['boxes']):
         out.append(_box(f'obstacle_{i}', b, '0.5 0.5 0.8' if b[4] >= 2.0 else '0.85 0.55 0.2'))
+    if s.get('tiles'):                      # 지형 시험의 거친 바닥 — 블록 천여 개를 모델 하나에 (scenario_defs 주석)
+        out.append(_tiles(s['tiles']))
     out.append(MARKER.format(name='start_marker', x=s['start'][0], y=s['start'][1],
                              rgb='0.0 1.0 0.0', em='0.0 0.3 0.0'))
     out.append(MARKER.format(name='goal_marker', x=s['goal'][0], y=s['goal'][1],

@@ -21,7 +21,7 @@
 #     # 에너지·시간 가중치 쌍(w_energy:w_time)을 바꿔 가며 — w_switch 는 세트 값 그대로
 #     # 세트의 에너지 값도 덮어쓸 수 있다 (energy_model 아래 경로):
 #     #   OVERRIDES="air_mode.energy_per_meter=0.9167 mode_switch.takeoff_energy=2.292"
-#     # 큰 공개 맵: GLOBAL_SIZE="60 40". 고른 경로 칸 끝에 지상 · 비행 거리(Lg · La)가 붙는다
+#     # 큰 공개 맵: GLOBAL_SIZE="60 40". 고른 경로 칸 끝에 지상 · 비행 · 수직 거리(Lg · La · Lz)가 붙는다
 #     WORLDS="scn_loop" SETS="estimated_v1" WEIGHTS=keep TRADES="0.8:0.0 0.6:0.2 0.39:0.41" \
 #       START="11 1.5" GOAL="16 1.5" tools/planner_sensitivity.sh
 #
@@ -156,8 +156,8 @@ elif alt_none:
 else:
     a = "-"
 # 고른 경로의 지상 · 비행 수평 거리 (계획 로그의 '지상 X m (…) 비행 Y m')
-L = re.search(r"지상 ([\d.]+) m \([^)]*\) 비행 ([\d.]+) m", txt[plan.start():plan.end() + 300])
-lens = f" Lg={L.group(1)} La={L.group(2)}" if L else ""
+L = re.search(r"지상 ([\d.]+) m \([^)]*\) 비행 ([\d.]+) m \([^)]*\) 수직 ([\d.]+) m", txt[plan.start():plan.end() + 300])
+lens = f" Lg={L.group(1)} La={L.group(2)} Lz={L.group(3)}" if L else ""
 N = re.search(r"(\d+) 노드 확장", txt[plan.start():plan.end()])
 lens += f" N={N.group(1)}" if N else ""
 print(f"{w}\t{e}\t{cw}\t{choice}\tC={C} E={E} T={T} 전환={sw} 여유={clr}{lens}\t{dt}\t{a}")

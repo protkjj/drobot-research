@@ -109,6 +109,36 @@ double TiltHistory::maxAround(double t, double window) const
   return worst;
 }
 
+void HeightHistory::add(double t, double z)
+{
+  if (!samples_.empty() && t < samples_.back().first - 1.0) {
+    samples_.clear();
+  }
+  if (!samples_.empty() && t < samples_.back().first) {
+    return;
+  }
+  samples_.emplace_back(t, z);
+  while (!samples_.empty() && samples_.front().first < t - kKeepSec) {
+    samples_.pop_front();
+  }
+}
+
+bool HeightHistory::nearest(double t, double max_gap, double * z) const
+{
+  double best_dt = max_gap;
+  bool found = false;
+  for (auto it = samples_.rbegin(); it != samples_.rend(); ++it) {
+    const double dt = std::fabs(it->first - t);
+    if (dt <= best_dt) {
+      best_dt = dt;
+      *z = it->second;
+      found = true;
+    }
+    if (it->first < t - max_gap) {break;}
+  }
+  return found;
+}
+
 bool slopeBlocks(double slope_deg, double rise, double max_slope_deg, double max_step)
 {
   if (slope_deg <= max_slope_deg) {return false;}
@@ -192,6 +222,7 @@ void ElevationLayer::onInitialize()
   tilt_odom_topic_ = getParam(node, p + "level_gate.odom_topic", std::string{});
   max_tilt_rad_ = getParam(node, p + "level_gate.max_tilt", 1.0) * M_PI / 180.0;
   tilt_window_ = getParam(node, p + "level_gate.window", tilt_window_);
+  height_from_odom_ = getParam(node, p + "level_gate.height_from_odom", false) && !tilt_odom_topic_.empty();
 
   // 자체 격자(costmap_)에서 '아직 못 본 칸'의 값.
   // Costmap2D 기본 생성자는 default_value_ 를 초기화하지 않아서 (nav2 jazzy),
@@ -249,6 +280,11 @@ void ElevationLayer::onInitialize()
       logger_,
       "ElevationLayer: 몸체가 수평(기울기 <= %.1f도, '%s' '%s')일 때만 센서 점을 넣는다",
       max_tilt_rad_ * 180.0 / M_PI, imu_topic_.c_str(), tilt_odom_topic_.c_str());
+  }
+  if (height_from_odom_) {
+    RCLCPP_INFO(
+      logger_, "ElevationLayer: 몸체 높이를 '%s' 에서 읽어 카메라 점에 보탠다 (TF 에 높이가 없을 때)",
+      tilt_odom_topic_.c_str());
   }
   if (publish_elevation_) {
     elevation_pub_ = node->create_publisher<nav_msgs::msg::OccupancyGrid>(
@@ -535,6 +571,16 @@ void ElevationLayer::pointCloudCallback(sensor_msgs::msg::PointCloud2::ConstShar
   if (!lookupToGlobal(msg->header.frame_id, rclcpp::Time(msg->header.stamp), tf_st)) {
     return;
   }
+  // 단 위에 선 몸체의 높이 — TF 에는 없다 (HeightHistory 주석). 몸체가 수평이므로 높이만 올린다.
+  if (height_from_odom_) {
+    const double dz = baseHeightOffset(rclcpp::Time(msg->header.stamp));
+    tf_st.transform.translation.z += dz;
+    if (std::fabs(dz) > 0.02) {
+      RCLCPP_INFO_THROTTLE(
+        logger_, *clock_, 5000,
+        "ElevationLayer '%s': 몸체가 TF 보다 %.3f m 높다 — 카메라 점을 그만큼 올려 넣는다", name_.c_str(), dz);
+    }
+  }
   const auto & q = tf_st.transform.rotation;
   const auto & t = tf_st.transform.translation;
   // 쿼터니언 -> 회전행렬 (점마다 tf2 변환 호출은 비싸므로 한 번만 만든다)
@@ -641,8 +687,29 @@ void ElevationLayer::tiltOdomCallback(nav_msgs::msg::Odometry::ConstSharedPtr ms
 {
   const auto & q = msg->pose.pose.orientation;
   const double tilt = tiltFromQuaternion(q.x, q.y, q.z, q.w);
+  const double t = rclcpp::Time(msg->header.stamp).seconds();
   std::lock_guard<std::mutex> lock(tilt_mutex_);
-  tilt_.add(rclcpp::Time(msg->header.stamp).seconds(), tilt);
+  tilt_.add(t, tilt);
+  if (height_from_odom_) {
+    base_z_.add(t, msg->pose.pose.position.z);
+    if (base_z_frame_.empty()) {base_z_frame_ = msg->child_frame_id;}
+  }
+}
+
+
+double ElevationLayer::baseHeightOffset(const rclcpp::Time & stamp) const
+{
+  double z_odom = 0.0;
+  std::string frame;
+  {
+    std::lock_guard<std::mutex> lock(tilt_mutex_);
+    if (!base_z_.nearest(stamp.seconds(), kHeightMaxGap, &z_odom)) {return 0.0;}
+    frame = base_z_frame_;
+  }
+  // /odom 과 TF 가 같은 바닥(z = 0)을 쓴다고 본다 — 시뮬은 둘 다 Gazebo 월드 기준이다
+  geometry_msgs::msg::TransformStamped base_tf;
+  if (frame.empty() || !lookupToGlobal(frame, stamp, base_tf)) {return 0.0;}
+  return z_odom - base_tf.transform.translation.z;
 }
 
 
