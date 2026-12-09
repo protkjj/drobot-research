@@ -1,0 +1,4 @@
+world,planner,energy,repeat,attempts,result,success,duration_s,distance_m,takeoffs,total_energy_wh,ground_energy_wh,flight_energy_wh,planner_time_s,flight_backend,air_time_s,flight_energy_sim_wh,json
+scn_ramp_cliff,proposed,estimated_v1,1,1,succeeded,True,177.24,19.799,1,3.92,0.557,3.362,1.9,gz_multicopter,19.04,1.923,scn_ramp_cliff__proposed__estimated_v1__r01_a1.json
+scn_alt_gap_4,proposed,estimated_v1,1,1,succeeded,True,87.35,18.323,1,6.275,0.373,5.902,1.751,gz_multicopter,26.62,3.511,scn_alt_gap_4__proposed__estimated_v1__r01_a1.json
+scn_alt_gap_8,proposed,estimated_v1,1,1,succeeded,True,109.56,18.742,2,7.392,0.468,6.924,1.964,gz_multicopter,29.37,4.309,scn_alt_gap_8__proposed__estimated_v1__r01_a1.json

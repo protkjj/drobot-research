@@ -1,0 +1,7 @@
+world,planner,energy,n,started,succeeded,success_rate,failed_attempts,time_mean_s,time_std_s,energy_mean_wh,energy_std_wh
+scn_ramp_10,proposed,estimated_v1,1,1,1,1.0,0,75.97,,0.542,
+scn_ramp_15,proposed,estimated_v1,1,1,1,1.0,0,88.37,,0.712,
+scn_ramp_20,proposed,estimated_v1,1,1,1,1.0,0,82.1,,0.711,
+scn_rough_mild,proposed,estimated_v1,1,1,1,1.0,0,160.11,,0.543,
+scn_rough_strong,proposed,estimated_v1,1,1,1,1.0,0,160.03,,0.557,
+scn_ramp_cliff,proposed,estimated_v1,1,1,1,1.0,0,88.37,,3.873,

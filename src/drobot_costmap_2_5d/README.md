@@ -37,6 +37,9 @@ step height.
 - **Sensor data that is discarded**: frames taken while the body is tilted more than `level_gate.max_tilt`
   (points taken while crossing a step put the floor at the wrong height), and, when `rover_pose` is set, camera
   points taken while the joints are not in the rover pose (the body sinks when the arms fold and TF does not know).
+- **Body height**: a 2D TF puts the robot on the floor even when it stands on a raised platform, so camera points
+  come out lower by the platform height and mix with earlier heights in the same cells. With
+  `level_gate.height_from_odom` the layer adds the height from `level_gate.odom_topic` to each camera frame.
 - **Memory**: with `clear_on_reset: false`, recovery behaviours that clear the costmap do not erase the
   accumulated heights or the prior map.
 - With `publish_elevation_grid: true` the heights are published on `<layer name>/elevation_grid`
@@ -77,6 +80,7 @@ fails if this table, that file and the parameters the code reads drift apart.
 | `level_gate.odom_topic` | — | `nav_msgs/Odometry` topic to read the body tilt from. With both topics empty the gate is off |
 | `level_gate.max_tilt` | deg | Sensor data taken while the body is tilted more than this is discarded |
 | `level_gate.window` | s | Time window around each sensor frame in which the tilt is checked |
+| `level_gate.height_from_odom` | — | Add the body height read from `level_gate.odom_topic` to camera points, for a TF without height (e.g. EKF `two_d_mode`). Off by default |
 | `rover_pose.joints` | — | Joint names (from `sensor_msgs/JointState`). Camera heights are accepted only while these joints are in the rover pose. Empty turns the check off; leave it empty for a robot whose body height does not change |
 | `rover_pose.positions` | rad | Joint positions of the rover pose |
 | `rover_pose.tolerance` | rad | Tolerance for that comparison |

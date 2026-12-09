@@ -21,7 +21,7 @@
 #     # 에너지·시간 가중치 쌍(w_energy:w_time)을 바꿔 가며 — w_switch 는 세트 값 그대로
 #     # 세트의 에너지 값도 덮어쓸 수 있다 (energy_model 아래 경로):
 #     #   OVERRIDES="air_mode.energy_per_meter=0.9167 mode_switch.takeoff_energy=2.292"
-#     # 큰 공개 맵: GLOBAL_SIZE="60 40". 고른 경로 칸 끝에 지상 · 비행 거리(Lg · La)가 붙는다
+#     # 큰 공개 맵: GLOBAL_SIZE="60 40". 고른 경로 칸 끝에 지상 · 비행 · 수직 거리(Lg · La · Lz)가 붙는다
 #     WORLDS="scn_loop" SETS="estimated_v1" WEIGHTS=keep TRADES="0.8:0.0 0.6:0.2 0.39:0.41" \
 #       START="11 1.5" GOAL="16 1.5" tools/planner_sensitivity.sh
 #
@@ -66,6 +66,11 @@ for W in $WORLDS; do for E in $SETS; do for CW0 in $WEIGHTS; do for TR in $TRADE
   # WEIGHTS=keep 이면 세트 파일의 clearance_weight 를 그대로 쓴다
   [ "$CW" = keep ] && CW=$(grep -oP '^      clearance_weight: \K[0-9.]+' "$SRC" | head -1)
   case "$E" in estimated_v0|estimated_v1) SRC=$REPO/src/drobot_bringup/config/navigation/nav2_params_hybrid_$E.yaml ;; esac
+  # 높이 지도가 설치돼 있지 않으면 prior_map 이 빈 채로 떠서 장애물 없는 지도로 계획한다 — 경고 없이 (2026-12-04,
+  # 새 월드를 받고 drobot_description 을 다시 빌드하지 않았을 때). 그래서 여기서 멈춘다.
+  if [ ! -f "$MAPS/$W.heightmap" ]; then
+    echo "높이 지도가 설치돼 있지 않다: $MAPS/$W.heightmap — colcon build --packages-select drobot_description" >&2; exit 1
+  fi
   P=$WORK/p_${W}_${E}_${CW}_${TR/:/-}.yaml
   LOG=$WORK/log_${W}_${E}_${CW}_${TR/:/-}.log
   sed -e "s#use_sim_time: true#use_sim_time: false#g" \
@@ -151,8 +156,8 @@ elif alt_none:
 else:
     a = "-"
 # 고른 경로의 지상 · 비행 수평 거리 (계획 로그의 '지상 X m (…) 비행 Y m')
-L = re.search(r"지상 ([\d.]+) m \([^)]*\) 비행 ([\d.]+) m", txt[plan.start():plan.end() + 300])
-lens = f" Lg={L.group(1)} La={L.group(2)}" if L else ""
+L = re.search(r"지상 ([\d.]+) m \([^)]*\) 비행 ([\d.]+) m \([^)]*\) 수직 ([\d.]+) m", txt[plan.start():plan.end() + 300])
+lens = f" Lg={L.group(1)} La={L.group(2)} Lz={L.group(3)}" if L else ""
 N = re.search(r"(\d+) 노드 확장", txt[plan.start():plan.end()])
 lens += f" N={N.group(1)}" if N else ""
 print(f"{w}\t{e}\t{cw}\t{choice}\tC={C} E={E} T={T} 전환={sw} 여유={clr}{lens}\t{dt}\t{a}")

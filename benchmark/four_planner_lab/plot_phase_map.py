@@ -1,6 +1,6 @@
 """국면 지도 — 우회 사다리 맵(배경) + 상황별 · 공개 맵(점). REQUIREMENTS_TRACE F-10.
 
-    python3 benchmark/four_planner_lab/plot_phase_map.py [결과 폴더]   (기본 benchmark/results/phase_20261202)
+    python3 benchmark/four_planner_lab/plot_phase_map.py [결과 폴더]   (기본 benchmark/results/phase_20261204 — 최종 재실행 코드. 12-02 측정은 phase_20261202)
     → documents/reports/figures/fig_phase_map.png · .pdf, 결과 폴더의 phase_points.tsv
 
 데이터는 tools/planner_sensitivity.sh 로 만든다 (플래너 단독, estimated_v1).
@@ -18,6 +18,7 @@
     maps.tsv    <월드> <세트> <여유> <wE:wT> <선택> <고른 경로 ... Lg=.. La=..> <계획 s> <대안>
 출력: phase_map.png · phase_points.tsv
 """
+import os
 import re
 import sys
 from pathlib import Path
@@ -29,7 +30,7 @@ import matplotlib.pyplot as plt
 from matplotlib import font_manager
 
 REPO = Path(__file__).resolve().parents[2]
-D = Path(sys.argv[1]) if len(sys.argv) > 1 else REPO / "benchmark/results/phase_20261202"
+D = Path(sys.argv[1]) if len(sys.argv) > 1 else REPO / "benchmark/results/phase_20261204"
 FIG = REPO / "documents/reports/figures/fig_phase_map"
 for fam in ("NanumGothic", "Noto Sans CJK KR", "Noto Sans CJK JP"):
     if any(f.name == fam for f in font_manager.fontManager.ttflist):
@@ -37,6 +38,7 @@ for fam in ("NanumGothic", "Noto Sans CJK KR", "Noto Sans CJK JP"):
         break
 plt.rcParams["axes.unicode_minus"] = False
 
+CLUSTER = 15.0       # 이보다 짧은 추가 우회의 맵은 이름표를 하나로 묶는다 (m)
 DIRECT = 5.0          # 사다리 맵의 비행 경로 수평 길이 (m)
 V_GROUND = 0.3        # m/s
 
@@ -123,6 +125,8 @@ def map_points(path):
 def main():
     pw = ladder_rows(D / "power.tsv", "power")
     wt = ladder_rows(D / "weight.tsv", "weight")
+    # 셋째 축 (2026-12-07) — 이착륙 에너지만 바꾼다. 줄 앞 'hop <이륙 + 착륙 Wh>' (power.tsv 와 같은 꼴)
+    hop = ladder_rows(D / "hop.tsv", "power") if (D / "hop.tsv").exists() else []
     pts = map_points(D / "maps.tsv") if (D / "maps.tsv").exists() else []
     with open(D / "phase_points.tsv", "w") as f:
         f.write("월드\t추가 우회(m)\t지상(m)\t비행 경로 수평(m)\t튜닝 값 선택\t비고\n")
@@ -132,13 +136,19 @@ def main():
 
     shown = [p for p in pts if "extra" in p]
     # 사다리가 재 본 가장 긴 추가 우회 — 그 너머는 외삽 (2026-12-02 긴 사다리 76 ~ 111 로 63 → 약 106 m)
-    ladder_max = max(r["extra"] for r in pw + wt)
+    ladder_max = max(r["extra"] for r in pw + wt + hop)
     xmax = max(ladder_max + 8, max((p["extra"] for p in shown), default=0) + 8)
-    fig, axs = plt.subplots(1, 2, figsize=(16, 6.5))
-    for ax, rows, ylab, ytuned, title in (
-            (axs[0], pw, "비행 전력 (W)", 1025, "① 에너지 추정 — 가중치는 v1 튜닝 값 (0.39 / 0.20 / 0.41)"),
-            (axs[1], wt, "시간 가중치 w_time  (w_energy = 0.8 - w_time, w_switch 0.2)", 0.41,
-             "② 정책 — 에너지는 v1 (주행 33 W · 비행 1025 W)")):
+    panels = [(pw, "비행 전력 (W)", 1025, "① 에너지 추정 — 가중치는 v1 튜닝 값 (0.39 / 0.20 / 0.41)"),
+              (wt, "시간 가중치 w_time  (w_energy = 0.8 - w_time, w_switch 0.2)", 0.41,
+               "② 정책 — 에너지는 v1 (주행 33 W · 비행 1025 W)")]
+    if hop:
+        panels.append((hop, "이착륙 에너지 (Wh, 이륙 + 착륙)", 2.56,
+                       "③ 이착륙 에너지 — 비행 1025 W · 가중치 v1 (이착륙 시간은 그대로)"))
+    n = len(panels)
+    # PHASE_LAYOUT=column 이면 위아래로 쌓는다 — 보고서 본문 한 단 폭에 넣을 때
+    column = os.environ.get("PHASE_LAYOUT") == "column"
+    fig, axs = plt.subplots(n, 1, figsize=(8, 5.0 * n)) if column else plt.subplots(1, n, figsize=(8 * n, 6.5))
+    for ax, (rows, ylab, ytuned, title) in zip(np.atleast_1d(axs), panels):
         ys = sorted({r["y"] for r in rows})
         b = boundary(rows)
         yy = np.array(ys, dtype=float)
@@ -156,23 +166,34 @@ def main():
         ax.axvspan(ladder_max + 1, xmax, color="#bbbbbb", alpha=0.25, zorder=0)
         ax.text(ladder_max + 2, ys[-1], "사다리 밖", va="top", fontsize=8, color="#555")
         ax.axhline(ytuned, color="#555", lw=0.8, ls=":")
-        for i, p in enumerate(sorted(shown, key=lambda p: p["extra"])):
+        # 추가 우회 CLUSTER m 아래 맵은 이름을 하나로 묶는다 — 2026-12-04 재측정에서 0~8 m 에 15 개가 겹쳤다
+        near = [p for p in shown if p["extra"] < CLUSTER]
+        far = sorted((p for p in shown if p["extra"] >= CLUSTER), key=lambda p: p["extra"])
+        for p in shown:
             fly = p["tuned"] == "비행"
             ax.plot(p["extra"], ytuned, "o", ms=10, zorder=5, mew=2,
                     mfc="#c62828" if fly else "white", mec="#c62828" if fly else "#2e7d32")
+        if near:
+            n_fly = sum(p["tuned"] == "비행" for p in near)
+            ax.annotate(f"맵 {len(near)} 개 (추가 우회 {min(p['extra'] for p in near):.0f}~"
+                        f"{max(p['extra'] for p in near):.0f} m, 비행 {n_fly})",
+                        (max(p["extra"] for p in near), ytuned), textcoords="offset points", xytext=(4, 10), fontsize=7)
+        for i, p in enumerate(far):
             ax.annotate(p["world"].replace("scn_", ""), (p["extra"], ytuned), textcoords="offset points",
-                        xytext=(3, 8 + (i % 3) * 9), fontsize=7, rotation=40)
+                        xytext=(3, 10) if i % 2 == 0 else (3, -16), fontsize=7)
         ax.set_xlim(0, xmax)
         ax.set_ylim(min(ys), max(ys))
         ax.set_xlabel("비행 대비 지상 추가 우회 (m)")
         ax.set_ylabel(ylab)
         ax.set_title(title, fontsize=10)
         ax.legend(loc="lower right", fontsize=8)
-    fig.suptitle("지상 / 비행 국면 지도 — 초록 지상 · 빨강 비행 · 큰 원 상황별 · 공개 맵 (채움 = 튜닝 값에서 비행)")
+    fig.suptitle("지상 / 비행 국면 지도 — 초록 지상 · 빨강 비행 · 큰 원 상황별 · 공개 맵 (채움 = 튜닝 값에서 비행)",
+                 fontsize=10 if column else 12)
     fig.tight_layout()
-    fig.savefig(f"{FIG}.png", dpi=150)
-    fig.savefig(f"{FIG}.pdf")
-    print("그림:", f"{FIG}.png", "· .pdf")
+    out = f"{FIG}_column" if column else f"{FIG}"
+    fig.savefig(f"{out}.png", dpi=150)
+    fig.savefig(f"{out}.pdf")
+    print("그림:", f"{out}.png", "· .pdf")
 
 
 if __name__ == "__main__":

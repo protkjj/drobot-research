@@ -104,6 +104,8 @@ elevation_layer:
       odom_topic: "/odom"            # nav_msgs/Odometry — 시뮬의 /odom 은 Gazebo 가 낸 실제 자세 (scn_* 월드에는 /imu 가 없다)
       max_tilt: 1.0                  # 도 — 이보다 기울면 그 시각의 센서 점을 버린다
       window: 0.15                   # s — 센서 한 장의 촬영 시각 앞뒤로 보는 구간
+      height_from_odom: true         # odom_topic 의 몸체 높이를 카메라 점에 보탠다 — TF 에는 높이도 없어 10 cm 단 위에서
+                                     # 단 윗면이 10 cm 낮게 찍혀 '거칠다' 로 막혔다 (2026-12-07)
 
     # 팔이 로버 자세일 때만 카메라 높이를 넣는다 (2026-11-26).
     # 드론 자세면 바퀴가 접혀 몸체가 바닥에 내려앉는데(-0.105 m) TF 는 그걸 모르므로 카메라가 바닥을 +10 cm 로 잰다.

@@ -1,0 +1,3 @@
+world,planner,energy,n,started,succeeded,success_rate,failed_attempts,time_mean_s,time_std_s,energy_mean_wh,energy_std_wh
+scn_rough_mild,proposed,estimated_v1,1,1,1,1.0,0,159.54,,0.552,
+scn_rough_strong,proposed,estimated_v1,1,1,1,1.0,0,163.93,,0.569,

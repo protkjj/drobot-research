@@ -1,0 +1,8 @@
+world,planner,energy,n,started,succeeded,success_rate,failed_attempts,time_mean_s,time_std_s,energy_mean_wh,energy_std_wh
+scn_step_2cm,proposed,estimated_v1,3,3,3,1.0,0,68.84,2.74,0.546,0.004
+scn_step_3cm,proposed,estimated_v1,3,3,3,1.0,0,63.17,1.15,0.545,0.001
+scn_sill,proposed,estimated_v1,3,3,3,1.0,0,64.81,0.71,0.546,0.0
+scn_step_5cm,proposed,estimated_v1,3,3,3,1.0,0,62.87,1.69,0.547,0.001
+scn_step_6cm,proposed,estimated_v1,3,3,3,1.0,0,79.22,0.64,0.701,0.0
+scn_curb,proposed,estimated_v1,3,3,3,1.0,0,80.0,2.3,0.701,0.0
+scn_mixed_step,proposed,estimated_v1,3,3,3,1.0,0,105.13,0.9,4.476,0.02

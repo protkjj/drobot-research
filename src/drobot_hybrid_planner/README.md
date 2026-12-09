@@ -274,6 +274,7 @@ colcon test --packages-select drobot_hybrid_planner && colcon test-result --verb
 | `test_path_msg` | Filling in the path and its orientations, take-off and landing poses |
 | `test_costmap_terrain_contract` | The cost-to-terrain contract measured against a real `InflationLayer` |
 | `test_nav2_params_file` | Brings the planner up with the research repository's Nav2 parameter files (only when its `drobot_bringup` package is next to this one) |
+| `test_nav2_smoke` | Runs real `planner_server` and `controller_server` with the example configuration and an 8 x 4 m prior height map crossed by a 0.5 m barricade: a ground path on the near side, a flight over the barricade with one take-off and one landing, the previous path kept during a flight, and the wrapper plugins holding during a flight and passing through on the ground. Needs only these packages and Nav2 |
 
 ## License
 

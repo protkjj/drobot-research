@@ -98,6 +98,21 @@ worlds:
   scn_ladder_86:      {x: 11.0, y: 1.5, goal_x: 16.0, goal_y: 1.5}
   scn_ladder_101:     {x: 11.0, y: 1.5, goal_x: 16.0, goal_y: 1.5}
   scn_ladder_111:     {x: 11.0, y: 1.5, goal_x: 16.0, goal_y: 1.5}
+  # 지형 시험 (2026-12-07) — 경사 · 거칠기 판정 확인용, 본실험 맵 아님 (scenario_defs.py 의 _ramp_room · _rough_room)
+  scn_ramp_10:        {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
+  scn_ramp_15:        {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
+  scn_ramp_20:        {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
+  scn_rough_mild:     {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
+  scn_rough_strong:   {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
+  scn_ramp_cliff:     {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
+  # 고도 간격 사다리 (2026-12-07) — 높이가 다른 바리케이드 둘 사이 간격만 다르다
+  scn_alt_gap_2:      {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
+  scn_alt_gap_4:      {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
+  scn_alt_gap_5:      {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
+  scn_alt_gap_6:      {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
+  scn_alt_gap_7:      {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
+  scn_alt_gap_8:      {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
+  scn_alt_gap_10:     {x: 1.0, y: 2.0, goal_x: 19.0, goal_y: 2.0}
 
 # world 목록에 없는 맵은 이 좌표 사용
 default: {x: 0.0, y: 1.5}

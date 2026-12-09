@@ -181,3 +181,30 @@ TEST(SlopeBlocks, OffKeepsTheOldRule)
   EXPECT_TRUE(slopeBlocks(stepSlopeDeg(0.04), -1.0, kMaxSlope, kMaxStep));
   EXPECT_FALSE(slopeBlocks(stepSlopeDeg(0.02), -1.0, kMaxSlope, kMaxStep));
 }
+
+// 몸체 높이 기록 — 단 위에 선 몸체의 높이를 센서 점에 보탠다 (HeightHistory 주석, 2026-12-07)
+TEST(HeightHistory, NearestWithinGap)
+{
+  drobot_costmap_2_5d::HeightHistory h;
+  double z = -1.0;
+  EXPECT_FALSE(h.nearest(1.0, 0.2, &z));                    // 기록 없음
+  h.add(1.00, 0.000);
+  h.add(1.02, 0.050);
+  h.add(1.04, 0.101);
+  EXPECT_TRUE(h.nearest(1.035, 0.2, &z));
+  EXPECT_NEAR(z, 0.101, 1e-12);                             // 가장 가까운 표본
+  EXPECT_TRUE(h.nearest(1.011, 0.2, &z));
+  EXPECT_NEAR(z, 0.050, 1e-12);
+  EXPECT_FALSE(h.nearest(1.50, 0.2, &z));                   // 0.46 s 떨어짐 — 쓰지 않는다
+}
+
+TEST(HeightHistory, TimeJumpBackStartsOver)
+{
+  drobot_costmap_2_5d::HeightHistory h;
+  h.add(100.0, 0.10);
+  h.add(5.0, 0.0);
+  EXPECT_EQ(h.size(), 1u);
+  double z = -1.0;
+  EXPECT_TRUE(h.nearest(5.0, 0.2, &z));
+  EXPECT_NEAR(z, 0.0, 1e-12);
+}

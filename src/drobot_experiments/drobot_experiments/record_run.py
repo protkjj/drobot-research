@@ -129,6 +129,20 @@ GOALS = {
     "scn_wc_sc8_x15_l2l2":            (43.05, 28.5),
     "scn_wc_sc8_x15_sp2l2":           (43.05, 28.5),
     "scn_wc_sc7b_steps":              (28.2, 21.2),
+    # 지형 시험 (2026-12-07) — 경사 · 거칠기 판정 확인용 (scenario_defs.py 의 _ramp_room · _rough_room)
+    "scn_ramp_10":      (19.0, 2.0),
+    "scn_ramp_15":      (19.0, 2.0),
+    "scn_ramp_20":      (19.0, 2.0),
+    "scn_rough_mild":   (19.0, 2.0),
+    "scn_rough_strong": (19.0, 2.0),
+    "scn_ramp_cliff":   (19.0, 2.0),
+    "scn_alt_gap_2":    (19.0, 2.0),
+    "scn_alt_gap_4":    (19.0, 2.0),
+    "scn_alt_gap_5":    (19.0, 2.0),
+    "scn_alt_gap_6":    (19.0, 2.0),
+    "scn_alt_gap_7":    (19.0, 2.0),
+    "scn_alt_gap_8":    (19.0, 2.0),
+    "scn_alt_gap_10":   (19.0, 2.0),
 }
 
 # Nav2 가 성공을 낸 뒤 로봇이 지상 모드로 돌아오기를 기다리는 상한 (s) — wait_until_grounded.

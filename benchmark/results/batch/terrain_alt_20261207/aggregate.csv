@@ -1,0 +1,4 @@
+world,planner,energy,n,started,succeeded,success_rate,failed_attempts,time_mean_s,time_std_s,energy_mean_wh,energy_std_wh
+scn_ramp_cliff,proposed,estimated_v1,1,1,1,1.0,0,177.24,,3.92,
+scn_alt_gap_4,proposed,estimated_v1,1,1,1,1.0,0,87.35,,6.275,
+scn_alt_gap_8,proposed,estimated_v1,1,1,1,1.0,0,109.56,,7.392,
