@@ -191,12 +191,14 @@ private:
   std::deque<std::pair<double, double>> samples_;   ///< (시각, 기울기) — 시각 오름차순
 };
 
-/// 몸체 높이 기록 — 센서 한 장을 찍은 시각에 몸체가 바닥(z = 0)보다 얼마나 높이 있었는지 (level_gate.height_from_odom).
+/// 몸체 높이 기록 — 센서 한 장을 찍은 시각에 몸체가 바닥(z = 0)보다
+/// 얼마나 높이 있었는지 (level_gate.height_from_odom).
 ///
-/// 2026-12-07: TF 의 odom -> base_footprint 는 EKF two_d_mode 라 높이도 늘 0 이다. 10 cm 단 위에 선 로봇의
-/// 카메라 점은 모두 10 cm 낮게 옮겨졌고, 아래에서 0.10 m 로 재 둔 단 윗면 칸에 0.00 m 가 섞여 거칠기 5 cm
-/// (> 3 cm) 로 막혔다 — 단 위에서 38 s 섰다가 복구(지도 비움 · 후진)로 빠져나갔다. 거친 바닥(블록 위 1.6 cm)에서는
-/// 앞쪽 바닥이 '평탄하지 않음' 으로 남아 끝내 못 빠져나갔다 (scn_ramp_cliff · scn_rough_mild).
+/// 2026-12-07: TF 의 odom -> base_footprint 는 EKF two_d_mode 라 높이도 늘 0 이다.
+/// 10 cm 단 위에 선 로봇의 카메라 점은 모두 10 cm 낮게 옮겨졌고, 아래에서 0.10 m 로
+/// 재 둔 단 윗면 칸에 0.00 m 가 섞여 거칠기 5 cm (> 3 cm) 로 막혔다 — 단 위에서 38 s
+/// 섰다가 복구(지도 비움 · 후진)로 빠져나갔다. 거친 바닥(블록 위 1.6 cm)에서는 앞쪽
+/// 바닥이 '평탄하지 않음' 으로 남아 끝내 못 빠져나갔다 (scn_ramp_cliff · scn_rough_mild).
 /// 기울기는 TiltHistory 가 막으므로, 여기서는 수평인 몸체의 높이만 보탠다.
 class HeightHistory
 {
@@ -281,7 +283,8 @@ private:
   /// 그 시각 둘레에 몸체가 기울어 있었나 (level_gate). 기록이 없으면 false — 막지 않는다.
   /// worst_deg 가 있으면 그 구간의 최대 기울기(도)를 넣는다.
   bool tiltedAt(const rclcpp::Time & stamp, double * worst_deg = nullptr) const;
-  /// stamp 에 몸체가 TF 보다 얼마나 높이 있었는가 (m) — /odom 높이 - TF 높이. 모르면 0 (HeightHistory 주석)
+  /// stamp 에 몸체가 TF 보다 얼마나 높이 있었는가 (m) — /odom 높이 - TF 높이.
+  /// 모르면 0 (HeightHistory 주석)
   double baseHeightOffset(const rclcpp::Time & stamp) const;
 
   /// 센서 프레임의 점을 costmap 전역 프레임으로 옮기는 변환을 얻는다.
@@ -415,11 +418,12 @@ private:
   std::atomic<bool> was_tilted_{false};
   double tilted_since_ = 0.0;                       ///< 기울기 시작 시각 (점군 콜백에서만 쓴다)
   static constexpr double kTiltWarnSec = 5.0;       ///< 이보다 오래 기울어 있으면 경고
-  // 몸체 높이를 /odom 에서 읽어 센서 점에 보탠다 (level_gate.height_from_odom, HeightHistory). 2026-12-07
+  // 몸체 높이를 /odom 에서 읽어 센서 점에 보탠다
+  // (level_gate.height_from_odom, HeightHistory). 2026-12-07
   //   odom_topic 이 있어야 쓴다. TF 가 이미 높이를 담고 있으면 차이가 0 이라 해가 없다.
   bool height_from_odom_ = false;
   HeightHistory base_z_;
-  std::string base_z_frame_;                        ///< /odom 의 child_frame_id (TF 높이를 잴 프레임)
+  std::string base_z_frame_;                        ///< /odom 의 child_frame_id (TF 높이를 잴 곳)
   static constexpr double kHeightMaxGap = 0.2;      ///< 이보다 먼 표본은 쓰지 않는다 (s)
 
   /// 정답 높이맵 파일 경로. 비어 있으면 쓰지 않는다 (센서만으로 동작).

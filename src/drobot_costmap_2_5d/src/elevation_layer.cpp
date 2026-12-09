@@ -222,7 +222,8 @@ void ElevationLayer::onInitialize()
   tilt_odom_topic_ = getParam(node, p + "level_gate.odom_topic", std::string{});
   max_tilt_rad_ = getParam(node, p + "level_gate.max_tilt", 1.0) * M_PI / 180.0;
   tilt_window_ = getParam(node, p + "level_gate.window", tilt_window_);
-  height_from_odom_ = getParam(node, p + "level_gate.height_from_odom", false) && !tilt_odom_topic_.empty();
+  height_from_odom_ =
+    getParam(node, p + "level_gate.height_from_odom", false) && !tilt_odom_topic_.empty();
 
   // 자체 격자(costmap_)에서 '아직 못 본 칸'의 값.
   // Costmap2D 기본 생성자는 default_value_ 를 초기화하지 않아서 (nav2 jazzy),
@@ -283,7 +284,8 @@ void ElevationLayer::onInitialize()
   }
   if (height_from_odom_) {
     RCLCPP_INFO(
-      logger_, "ElevationLayer: 몸체 높이를 '%s' 에서 읽어 카메라 점에 보탠다 (TF 에 높이가 없을 때)",
+      logger_,
+      "ElevationLayer: 몸체 높이를 '%s' 에서 읽어 카메라 점에 보탠다 (TF 에 높이가 없을 때)",
       tilt_odom_topic_.c_str());
   }
   if (publish_elevation_) {
@@ -578,7 +580,8 @@ void ElevationLayer::pointCloudCallback(sensor_msgs::msg::PointCloud2::ConstShar
     if (std::fabs(dz) > 0.02) {
       RCLCPP_INFO_THROTTLE(
         logger_, *clock_, 5000,
-        "ElevationLayer '%s': 몸체가 TF 보다 %.3f m 높다 — 카메라 점을 그만큼 올려 넣는다", name_.c_str(), dz);
+        "ElevationLayer '%s': 몸체가 TF 보다 %.3f m 높다 — 카메라 점을 그만큼 올려 넣는다",
+        name_.c_str(), dz);
     }
   }
   const auto & q = tf_st.transform.rotation;
