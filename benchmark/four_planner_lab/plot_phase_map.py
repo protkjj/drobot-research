@@ -38,6 +38,9 @@ for fam in ("NanumGothic", "Noto Sans CJK KR", "Noto Sans CJK JP"):
         break
 plt.rcParams["axes.unicode_minus"] = False
 
+# 인쇄판(논문)의 이름표 — 구현 파일 이름 대신 본문의 설명형 이름 (2026-12-12)
+PRINT_NAMES = {"loop": "긴 우회", "wc_sc8_x15_low": "낮은 벽 확대", "wc_sc8_x15_l2l2": "벽 높이 교차",
+               "wc_sc8_x15_sp2l2": "문턱·벽 혼합"}
 CLUSTER = 15.0       # 이보다 짧은 추가 우회의 맵은 이름표를 하나로 묶는다 (m)
 DIRECT = 5.0          # 사다리 맵의 비행 경로 수평 길이 (m)
 V_GROUND = 0.3        # m/s
@@ -146,9 +149,21 @@ def main():
                        "③ 이착륙 에너지 — 비행 1025 W · 가중치 v1 (이착륙 시간은 그대로)"))
     n = len(panels)
     # PHASE_LAYOUT=column 이면 위아래로 쌓는다 — 보고서 본문 한 단 폭에 넣을 때
-    column = os.environ.get("PHASE_LAYOUT") == "column"
-    fig, axs = plt.subplots(n, 1, figsize=(8, 5.0 * n)) if column else plt.subplots(1, n, figsize=(8 * n, 6.5))
-    for ax, (rows, ylab, ytuned, title) in zip(np.atleast_1d(axs), panels):
+    # PHASE_LAYOUT=print 이면 가로 한 줄을 지면 크기(두 단 폭 16.5 cm)로 그린다 — 줄여 넣지 않으므로 글씨가 인쇄 크기 그대로다.
+    #   판 제목 · 축 이름은 짧게, 그림 전체 제목은 빼고(캡션이 맡는다) 범례는 첫 판에만. 2026-12-11 (보고서 2 단 양식)
+    layout = os.environ.get("PHASE_LAYOUT", "")
+    column, printed = layout == "column", layout == "print"
+    if printed:
+        plt.rcParams.update({"font.size": 7, "axes.labelsize": 7, "xtick.labelsize": 6.5, "ytick.labelsize": 6.5,
+                             "axes.linewidth": 0.6})
+        short = [("① 비행 전력", "비행 전력 (W)"), ("② 시간 가중치", "시간 가중치 $w_T$"), ("③ 이착륙 에너지", "이착륙 에너지 (Wh)")]
+        panels = [(r, short[i][1], yt, short[i][0]) for i, (r, _, yt, _) in enumerate(panels)]
+        fig, axs = plt.subplots(1, n, figsize=(6.5, 2.55))
+    else:
+        fig, axs = plt.subplots(n, 1, figsize=(8, 5.0 * n)) if column else plt.subplots(1, n, figsize=(8 * n, 6.5))
+    fs_note = 5.5 if printed else 7          # 맵 이름표
+    ms_big, ms_sq = (5, 2.2) if printed else (10, 4)
+    for i_ax, (ax, (rows, ylab, ytuned, title)) in enumerate(zip(np.atleast_1d(axs), panels)):
         ys = sorted({r["y"] for r in rows})
         b = boundary(rows)
         yy = np.array(ys, dtype=float)
@@ -156,42 +171,52 @@ def main():
         xfill = np.where(np.isfinite(xb), xb, xmax)
         ax.fill_betweenx(yy, 0, xfill, color="#d9ead3")
         ax.fill_betweenx(yy, xfill, xmax, color="#f4cccc")
-        ax.plot(xb, yy, "k-", lw=2, label="손익분기 L* (사다리 맵 보간)")
+        ax.plot(xb, yy, "k-", lw=1.2 if printed else 2, label="손익분기 $L^*$" if printed else "손익분기 L* (사다리 맵 보간)")
         ext = [y for y in ys if b.get(y) and b[y][1]]
         if ext:
-            ax.plot([b[y][0] for y in ext], ext, "kx", ms=8, label="사다리 범위 밖 (외삽 · 가장 짧은 사다리부터 비행)")
+            ax.plot([b[y][0] for y in ext], ext, "kx", ms=4 if printed else 8,
+                    label="외삽" if printed else "사다리 범위 밖 (외삽 · 가장 짧은 사다리부터 비행)")
         for r in rows:
-            ax.plot(r["extra"], r["y"], "s", ms=4, alpha=0.6,
+            ax.plot(r["extra"], r["y"], "s", ms=ms_sq, alpha=0.6,
                     color="#2e7d32" if r["choice"] == "지상" else "#c62828")
         ax.axvspan(ladder_max + 1, xmax, color="#bbbbbb", alpha=0.25, zorder=0)
-        ax.text(ladder_max + 2, ys[-1], "사다리 밖", va="top", fontsize=8, color="#555")
+        if not printed:          # 인쇄판은 판이 좁아 글씨가 잘린다 — 회색 띠만 둔다
+            ax.text(ladder_max + 2, ys[-1], "사다리 밖", va="top", fontsize=8, color="#555")
         ax.axhline(ytuned, color="#555", lw=0.8, ls=":")
         # 추가 우회 CLUSTER m 아래 맵은 이름을 하나로 묶는다 — 2026-12-04 재측정에서 0~8 m 에 15 개가 겹쳤다
         near = [p for p in shown if p["extra"] < CLUSTER]
         far = sorted((p for p in shown if p["extra"] >= CLUSTER), key=lambda p: p["extra"])
         for p in shown:
             fly = p["tuned"] == "비행"
-            ax.plot(p["extra"], ytuned, "o", ms=10, zorder=5, mew=2,
+            ax.plot(p["extra"], ytuned, "o", ms=ms_big, zorder=5, mew=1 if printed else 2,
                     mfc="#c62828" if fly else "white", mec="#c62828" if fly else "#2e7d32")
         if near:
             n_fly = sum(p["tuned"] == "비행" for p in near)
-            ax.annotate(f"맵 {len(near)} 개 (추가 우회 {min(p['extra'] for p in near):.0f}~"
-                        f"{max(p['extra'] for p in near):.0f} m, 비행 {n_fly})",
-                        (max(p["extra"] for p in near), ytuned), textcoords="offset points", xytext=(4, 10), fontsize=7)
+            label = (f"환경 {len(near)} 개" if printed else
+                     f"맵 {len(near)} 개 (추가 우회 {min(p['extra'] for p in near):.0f}~{max(p['extra'] for p in near):.0f} m, 비행 {n_fly})")
+            ax.annotate(label, (max(p["extra"] for p in near), ytuned), textcoords="offset points",
+                        xytext=(3, 6) if printed else (4, 10), fontsize=fs_note)
         for i, p in enumerate(far):
-            ax.annotate(p["world"].replace("scn_", ""), (p["extra"], ytuned), textcoords="offset points",
-                        xytext=(3, 10) if i % 2 == 0 else (3, -16), fontsize=7)
+            name = PRINT_NAMES.get(p["world"].replace("scn_", "", 1), p["world"]) if printed else p["world"].replace("scn_", "")
+            right = printed and p["extra"] > 0.8 * xmax        # 오른쪽 끝 이름표는 왼쪽으로 붙여 판 안에 둔다
+            off = ((2, 5) if i % 2 == 0 else (2, -10)) if printed else ((3, 10) if i % 2 == 0 else (3, -16))
+            if right:                                          # 오른쪽 쌍은 점 아래에 두 줄로 — 왼쪽 쌍의 이름표와 겹치지 않게
+                off = (2, -10) if i % 2 == 0 else (2, -19)
+            ax.annotate(name, (p["extra"], ytuned), textcoords="offset points", fontsize=fs_note,
+                        xytext=(-off[0], off[1]) if right else off, ha="right" if right else "left")
         ax.set_xlim(0, xmax)
         ax.set_ylim(min(ys), max(ys))
-        ax.set_xlabel("비행 대비 지상 추가 우회 (m)")
+        ax.set_xlabel("추가 우회 (m)" if printed else "비행 대비 지상 추가 우회 (m)")
         ax.set_ylabel(ylab)
-        ax.set_title(title, fontsize=10)
-        ax.legend(loc="lower right", fontsize=8)
-    fig.suptitle("지상 / 비행 국면 지도 — 초록 지상 · 빨강 비행 · 큰 원 상황별 · 공개 맵 (채움 = 튜닝 값에서 비행)",
-                 fontsize=10 if column else 12)
-    fig.tight_layout()
-    out = f"{FIG}_column" if column else f"{FIG}"
-    fig.savefig(f"{out}.png", dpi=150)
+        ax.set_title(title, fontsize=7.5 if printed else 10)
+        if not printed or i_ax == 0:
+            ax.legend(loc="lower right", fontsize=5.5 if printed else 8)
+    if not printed:
+        fig.suptitle("지상 / 비행 국면 지도 — 초록 지상 · 빨강 비행 · 큰 원 상황별 · 공개 맵 (채움 = 튜닝 값에서 비행)",
+                     fontsize=10 if column else 12)
+    fig.tight_layout(pad=0.3 if printed else 1.08, w_pad=0.8 if printed else None)
+    out = os.environ.get("PHASE_OUT") or (f"{FIG}_column" if column else f"{FIG}")
+    fig.savefig(f"{out}.png", dpi=300 if printed else 150)
     fig.savefig(f"{out}.pdf")
     print("그림:", f"{out}.png", "· .pdf")
 
